@@ -1,0 +1,158 @@
+
+-- ==========================================
+-- 1. ACADEMIC SESSIONS
+-- ==========================================
+CREATE TABLE academic_sessions (
+    session_id SERIAL PRIMARY KEY,
+    session_name VARCHAR(20) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (TRIM(session_name) <> '')
+);
+
+
+-- ==========================================
+-- 2. USER ACCOUNTS
+-- ==========================================
+CREATE TABLE user_accounts (
+    user_id SERIAL PRIMARY KEY,
+    full_name VARCHAR(100) NOT NULL,
+    email VARCHAR(150) NOT NULL,
+    phone VARCHAR(20),
+    password_hash TEXT NOT NULL,
+
+    account_type VARCHAR(20) NOT NULL
+        CHECK (account_type IN (
+            'student',
+            'teacher',
+            'director',
+            'system_admin'
+        )),
+
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (TRIM(full_name) <> ''),
+    CHECK (TRIM(email) <> '')
+);
+
+-- Prevent duplicate emails, ignoring letter case.
+CREATE UNIQUE INDEX uq_user_accounts_email_lower
+ON user_accounts (LOWER(email));
+
+
+-- ==========================================
+-- 3. STUDENTS
+-- ==========================================
+CREATE TABLE students (
+    student_id SERIAL PRIMARY KEY,
+
+    user_id INTEGER NOT NULL UNIQUE
+        REFERENCES user_accounts(user_id)
+        ON DELETE CASCADE,
+
+    registration_no VARCHAR(30) NOT NULL UNIQUE,
+
+    academic_session_id INTEGER NOT NULL
+        REFERENCES academic_sessions(session_id)
+        ON DELETE RESTRICT,
+
+    CHECK (TRIM(registration_no) <> '')
+);
+
+
+-- ==========================================
+-- 4. TEACHERS
+-- ==========================================
+CREATE TABLE teachers (
+    teacher_id SERIAL PRIMARY KEY,
+
+    user_id INTEGER NOT NULL UNIQUE
+        REFERENCES user_accounts(user_id)
+        ON DELETE CASCADE,
+
+    teacher_category VARCHAR(20) NOT NULL
+        CHECK (teacher_category IN (
+            'departmental',
+            'external'
+        )),
+
+    designation VARCHAR(100) NOT NULL,
+    department VARCHAR(100) NOT NULL,
+    university VARCHAR(150),
+
+    CHECK (TRIM(designation) <> ''),
+    CHECK (TRIM(department) <> ''),
+
+    -- External teachers must have a university.
+    CHECK (
+        teacher_category <> 'external'
+        OR (
+            university IS NOT NULL
+            AND TRIM(university) <> ''
+        )
+    )
+);
+
+
+-- ==========================================
+-- 5. THESIS ENROLLMENTS
+-- ==========================================
+CREATE TABLE thesis_enrollments (
+    enrollment_id SERIAL PRIMARY KEY,
+
+    student_id INTEGER NOT NULL
+        REFERENCES students(student_id)
+        ON DELETE RESTRICT,
+
+    thesis_session_id INTEGER NOT NULL
+        REFERENCES academic_sessions(session_id)
+        ON DELETE RESTRICT,
+
+    enrollment_type VARCHAR(20) NOT NULL
+        CHECK (enrollment_type IN (
+            'Regular',
+            'Drop'
+        )),
+
+    status VARCHAR(20) NOT NULL DEFAULT 'Enrolled'
+        CHECK (status IN (
+            'Enrolled',
+            'Completed',
+            'Withdrawn'
+        )),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    -- One enrollment per student per thesis session.
+    CONSTRAINT uq_student_thesis_session
+        UNIQUE (student_id, thesis_session_id)
+);
+
+
+-- ==========================================
+-- 6. USEFUL INDEXES
+-- ==========================================
+CREATE INDEX idx_thesis_enrollments_session
+ON thesis_enrollments (thesis_session_id);
+
+CREATE INDEX idx_thesis_enrollments_status
+ON thesis_enrollments (status);
+
+
+-- ==========================================
+-- 7. AUTOMATICALLY UPDATE updated_at
+-- ==========================================
+CREATE OR REPLACE FUNCTION update_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_user_accounts_updated_at
+BEFORE UPDATE ON user_accounts
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at();
