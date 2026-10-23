@@ -37,7 +37,7 @@ function sendDatabaseError(res, error) {
   });
 }
 
-// GET /api/teachers?category=departmental
+// GET /api/teachers?category=faculty
 // GET /api/teachers?category=external
 async function getTeachers(req, res) {
   const { category } = req.query;
@@ -281,7 +281,6 @@ async function createTeacherAccount(req, res, category) {
 }
 
 // PUT /api/teachers/:id
-// Role and category cannot be changed here.
 async function updateTeacher(req, res) {
   const teacherId = Number(req.params.id);
   const { name, email, phone, designation, department, university } =

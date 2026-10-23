@@ -8,7 +8,7 @@ const {
   requireAdmin,
 } = require("../middleware/authMiddleware");
 
-// Only logged-in system admins can access these routes
+
 router.use(authenticateToken, requireAdmin);
 
 router.get("/counts", teacherController.getTeacherCounts);
