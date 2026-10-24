@@ -1,10 +1,12 @@
 
 const express = require("express");
-const studentController = require("../controllers/studentController");
+
+const studentController = require("../../controllers/adminControllers/studentController");
+
 const {
   authenticateToken,
   requireAdmin,
-} = require("../middleware/authMiddleware");
+} = require("../../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -51,9 +53,7 @@ router.delete(
   studentController.deleteStudent
 );
 
-// Student-only password change.
-// This route uses the logged-in student's identity, not a user ID
-// supplied in the request body.
+// Student changes their own password.
 router.post(
   "/change-password",
   authenticateToken,

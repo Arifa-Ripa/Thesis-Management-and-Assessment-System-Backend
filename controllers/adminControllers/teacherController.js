@@ -1,12 +1,12 @@
 
-const pool = require("../db");
+const pool = require("../../db");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 
 const {
   encryptTemporaryPassword,
   decryptTemporaryPassword,
-} = require("../utils/temporaryPassword");
+} = require("../../utils/temporaryPassword");
 
 const PASSWORD_ROUNDS = 12;
 const SUST = "Shahjalal University of Science and Technology";

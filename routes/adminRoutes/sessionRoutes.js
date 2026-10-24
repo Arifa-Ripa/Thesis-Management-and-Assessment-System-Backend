@@ -5,7 +5,7 @@ const router = express.Router();
 const {
   getAllSessions,
   createSession,
-} = require("../controllers/sessionController");
+} = require("../../controllers/adminControllers/sessionController");
 
 
 router.get("/", getAllSessions);

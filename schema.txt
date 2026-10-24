@@ -156,3 +156,86 @@ CREATE TRIGGER trg_user_accounts_updated_at
 BEFORE UPDATE ON user_accounts
 FOR EACH ROW
 EXECUTE FUNCTION update_updated_at();
+
+
+
+CREATE TABLE IF NOT EXISTS thesis_committees (
+    committee_id SERIAL PRIMARY KEY,
+    academic_session_id INTEGER NOT NULL REFERENCES academic_sessions(session_id) ON DELETE RESTRICT,
+    academic_year INTEGER NOT NULL CHECK (academic_year >= 2000),
+    department VARCHAR(100) NOT NULL CHECK (TRIM(department) <> ''),
+    chairman_teacher_id INTEGER NOT NULL REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+    external_examiner_teacher_id INTEGER REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+    manual_external_name VARCHAR(100),
+    manual_external_university VARCHAR(150),
+    manual_external_department VARCHAR(100),
+    group_count INTEGER NOT NULL DEFAULT 0 CHECK (group_count >= 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_committee_external_examiner CHECK (
+      (external_examiner_teacher_id IS NOT NULL AND manual_external_name IS NULL AND manual_external_university IS NULL AND manual_external_department IS NULL)
+      OR
+      (external_examiner_teacher_id IS NULL AND manual_external_name IS NOT NULL AND TRIM(manual_external_name) <> ''
+       AND manual_external_university IS NOT NULL AND TRIM(manual_external_university) <> ''
+       AND manual_external_department IS NOT NULL AND TRIM(manual_external_department) <> '')
+    )
+);
+
+CREATE TABLE IF NOT EXISTS thesis_committee_members (
+    committee_id INTEGER NOT NULL REFERENCES thesis_committees(committee_id) ON DELETE CASCADE,
+    teacher_id INTEGER NOT NULL REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (committee_id, teacher_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_thesis_committees_session ON thesis_committees(academic_session_id);
+CREATE INDEX IF NOT EXISTS idx_thesis_committee_members_teacher ON thesis_committee_members(teacher_id);
+
+DROP TRIGGER IF EXISTS trg_thesis_committees_updated_at ON thesis_committees;
+CREATE TRIGGER trg_thesis_committees_updated_at
+BEFORE UPDATE ON thesis_committees
+FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE TABLE IF NOT EXISTS submission_periods (
+    id SERIAL PRIMARY KEY,
+    session VARCHAR(20) NOT NULL,
+    type VARCHAR(100) NOT NULL,
+    description TEXT,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    status BOOLEAN NOT NULL DEFAULT FALSE,
+    created_by INTEGER REFERENCES user_accounts(user_id),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT valid_submission_dates
+        CHECK (end_date >= start_date),
+
+    CONSTRAINT unique_submission_period
+        UNIQUE (session, type)
+);
+
+CREATE TABLE IF NOT EXISTS thesis_submissions (
+    submission_id BIGSERIAL PRIMARY KEY,
+    student_user_id TEXT NOT NULL,
+    submission_type VARCHAR(20) NOT NULL
+        CHECK (submission_type IN ('proposal', 'final')),
+    thesis_title VARCHAR(300) NOT NULL,
+    research_area VARCHAR(200),
+    preferred_supervisor VARCHAR(200),
+    cgpa NUMERIC(3,2) CHECK (cgpa IS NULL OR (cgpa >= 0 AND cgpa <= 4)),
+    team_members JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(team_members) = 'array'),
+    document_link TEXT NOT NULL,
+    review_status VARCHAR(30) NOT NULL DEFAULT 'Pending Committee Review'
+        CHECK (review_status IN ('Pending Committee Review', 'Under Review', 'Approved', 'Rejected')),
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_thesis_submission_per_type UNIQUE (student_user_id, submission_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_thesis_submissions_student
+    ON thesis_submissions (student_user_id);
+
+CREATE INDEX IF NOT EXISTS idx_thesis_submissions_review_status
+    ON thesis_submissions (review_status);

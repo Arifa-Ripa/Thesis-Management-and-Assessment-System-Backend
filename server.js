@@ -4,13 +4,16 @@ const express = require("express");
 const cors = require("cors");
 
 const authRoutes = require("./routes/authRoutes");
-const sessionRoutes = require("./routes/sessionRoutes");
-const studentRoutes = require("./routes/studentRoutes");
-const teacherRoutes = require("./routes/teacherRoutes");
-const profileRoutes = require("./routes/profileRoutes");
-const dashboardRoutes = require("./routes/dashboardRoutes");
-const enrollmentRoutes = require("./routes/enrollmentRoutes");
-
+const sessionRoutes = require("./routes/adminRoutes/sessionRoutes");
+const studentRoutes = require("./routes/adminRoutes/studentRoutes");
+const teacherRoutes = require("./routes/adminRoutes/teacherRoutes");
+const profileRoutes = require("./routes/adminRoutes/profileRoutes");
+const dashboardRoutes = require("./routes/adminRoutes/dashboardRoutes");
+const enrollmentRoutes = require("./routes/adminRoutes/enrollmentRoutes");
+const committeeRoutes = require("./routes/directorRoutes/committeeRoutes")
+const submissionPeriodRoutes = require("./routes/directorRoutes/submissionPeriodRoutes");
+const studentDashboardRoutes = require("./routes/studentRoutes/studentDashboardRoutes");
+const studentSubmissionRoutes = require('./routes/studentRoutes/studentSubmissionRoutes');
 
 const app = express();
 
@@ -27,8 +30,10 @@ app.use("/api/teachers", teacherRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/enrollments", enrollmentRoutes);
-
-
+app.use("/api/committees", committeeRoutes);
+app.use("/api/submission-periods", submissionPeriodRoutes);
+app.use("/api/student/dashboard", studentDashboardRoutes);
+app.use('/api/student/submissions', studentSubmissionRoutes);
 
 app.get("/", (req, res) => {
   res.json({ message: "TMAS backend is running." });

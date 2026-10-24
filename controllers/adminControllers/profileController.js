@@ -1,6 +1,6 @@
 
 const bcrypt = require("bcryptjs");
-const pool = require("../db");
+const pool = require("../../db");
 
 const PASSWORD_ROUNDS = 12;
 

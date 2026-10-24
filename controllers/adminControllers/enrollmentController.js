@@ -1,5 +1,5 @@
 
-const pool = require("../db");
+const pool = require("../../db");
 
 // Convert a frontend session such as "21-22" to "2021-22".
 function normalizeSessionName(value) {

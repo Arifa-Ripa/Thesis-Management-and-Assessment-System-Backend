@@ -2,12 +2,12 @@
 const express = require("express");
 const router = express.Router();
 
-const enrollmentController = require("../controllers/enrollmentController");
+const enrollmentController = require("../../controllers/adminControllers/enrollmentController");
 
 const {
   authenticateToken,
   requireAdmin,
-} = require("../middleware/authMiddleware");
+} = require("../../middleware/authMiddleware");
 
 router.use(authenticateToken, requireAdmin);
 

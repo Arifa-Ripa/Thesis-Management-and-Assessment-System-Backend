@@ -33,4 +33,23 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { authenticateToken, requireAdmin };
+const requireDirector = (req, res, next) => {
+    const accountType =
+        req.user?.account_type ||
+        req.user?.accountType ||
+        req.user?.role;
+
+    if (
+        typeof accountType !== "string" ||
+        accountType.toLowerCase() !== "director"
+    ) {
+        return res.status(403).json({
+            message: "Access denied. Only the Director can manage submission periods."
+        });
+    }
+
+    next();
+};
+
+
+module.exports = { authenticateToken, requireAdmin, requireDirector };
