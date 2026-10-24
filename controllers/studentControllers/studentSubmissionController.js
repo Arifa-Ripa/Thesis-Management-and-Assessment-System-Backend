@@ -1,3 +1,4 @@
+
 const pool = require('../../db');
 
 const MEMBER_LIMIT = 10;
@@ -6,20 +7,63 @@ function cleanText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeMembers(value) {
+function normalizeMembers(value, requireCgpa = false) {
   if (!Array.isArray(value)) return null;
   if (value.length < 1 || value.length > MEMBER_LIMIT) return null;
 
-  const members = value.map((member) => ({
-    name: cleanText(member?.name),
-    registration: cleanText(member?.registration ?? member?.registrationNo),
-  }));
+  const members = value.map((member) => {
+    const rawCgpa = member?.cgpa;
+    const hasCgpa =
+      rawCgpa !== '' &&
+      rawCgpa !== undefined &&
+      rawCgpa !== null;
 
-  if (members.some((member) => !member.name || !member.registration)) return null;
-  if (members.some((member) => member.name.length > 150 || member.registration.length > 50)) return null;
+    return {
+      name: cleanText(member?.name),
+      registration: cleanText(
+        member?.registration ?? member?.registrationNo
+      ),
+      ...(requireCgpa || hasCgpa
+        ? { cgpa: hasCgpa ? Number(rawCgpa) : NaN }
+        : {}),
+    };
+  });
 
-  const registrations = members.map((member) => member.registration.toLowerCase());
-  if (new Set(registrations).size !== registrations.length) return null;
+  if (members.some((member) => !member.name || !member.registration)) {
+    return null;
+  }
+
+  if (
+    members.some(
+      (member) =>
+        member.name.length > 150 ||
+        member.registration.length > 50
+    )
+  ) {
+    return null;
+  }
+
+  // Validate CGPA wherever it is required or provided.
+  if (
+    members.some(
+      (member) =>
+        Object.hasOwn(member, 'cgpa') &&
+        (!Number.isFinite(member.cgpa) ||
+          member.cgpa < 0 ||
+          member.cgpa > 4)
+    )
+  ) {
+    return null;
+  }
+
+  const registrations = members.map((member) =>
+    member.registration.toLowerCase()
+  );
+
+  if (new Set(registrations).size !== registrations.length) {
+    return null;
+  }
+
   return members;
 }
 
@@ -48,24 +92,41 @@ function toApiSubmission(row) {
   };
 }
 
+// Read the ID created by the authentication middleware.
+function getAuthenticatedUserId(req) {
+  return (
+    req.user?.user_id ??
+    req.user?.userId ??
+    req.user?.id ??
+    null
+  );
+}
+
 async function ensureStudentAccount(userId) {
   const result = await pool.query(
     `SELECT user_id::text AS user_id, account_type
        FROM user_accounts
       WHERE user_id::text = $1
       LIMIT 1`,
-    [userId]
+    [String(userId)]
   );
 
   if (!result.rowCount) {
-    const error = new Error('The logged-in account was not found.');
+    const error = new Error(
+      'The logged-in account was not found. Please log out and log in again.'
+    );
     error.status = 401;
     throw error;
   }
 
-  const accountType = String(result.rows[0].account_type || '').toLowerCase();
-  if (accountType && !accountType.includes('student')) {
-    const error = new Error('Only student accounts can submit thesis documents.');
+  const accountType = String(
+    result.rows[0].account_type || ''
+  ).toLowerCase();
+
+  if (!accountType.includes('student')) {
+    const error = new Error(
+      'Only student accounts can submit thesis documents.'
+    );
     error.status = 403;
     throw error;
   }
@@ -73,66 +134,127 @@ async function ensureStudentAccount(userId) {
 
 async function getStudentSubmissions(req, res) {
   try {
-    await ensureStudentAccount(req.auth.userId);
+    const userId = getAuthenticatedUserId(req);
+
+    if (userId === null || userId === '') {
+      return res.status(401).json({
+        message: 'User ID is missing from the login token.',
+      });
+    }
+
+    await ensureStudentAccount(userId);
+
     const result = await pool.query(
       `SELECT submission_id, submission_type, thesis_title, research_area,
               preferred_supervisor, cgpa, team_members, document_link,
               review_status, submitted_at, updated_at
          FROM thesis_submissions
-        WHERE student_user_id = $1
+        WHERE student_user_id::text = $1
         ORDER BY submitted_at DESC`,
-      [req.auth.userId]
+      [String(userId)]
     );
 
-    return res.json({ submissions: result.rows.map(toApiSubmission) });
+    return res.json({
+      submissions: result.rows.map(toApiSubmission),
+    });
   } catch (error) {
     console.error('Get student submissions failed:', error);
-    return res.status(error.status || 500).json({ message: error.message || 'Could not load submissions.' });
+
+    return res.status(error.status || 500).json({
+      message: error.message || 'Could not load submissions.',
+    });
   }
 }
 
 async function saveStudentSubmission(req, res) {
   const body = req.body || {};
+
   const type = cleanText(body.type).toLowerCase();
   const thesisTitle = cleanText(body.thesisTitle);
   const documentLink = cleanText(body.documentLink);
   const researchArea = cleanText(body.researchArea);
   const preferredSupervisor = cleanText(body.preferredSupervisor);
-  const cgpaProvided = body.cgpa !== undefined && body.cgpa !== null && body.cgpa !== '';
+
+  const cgpaProvided =
+    body.cgpa !== undefined &&
+    body.cgpa !== null &&
+    body.cgpa !== '';
+
   const cgpa = cgpaProvided ? Number(body.cgpa) : null;
-  const members = normalizeMembers(body.teamMembers);
+
+  const members = normalizeMembers(
+    body.teamMembers,
+    type === 'proposal'
+  );
 
   if (!['proposal', 'final'].includes(type)) {
-    return res.status(400).json({ message: "Submission type must be 'proposal' or 'final'." });
+    return res.status(400).json({
+      message: "Submission type must be 'proposal' or 'final'.",
+    });
   }
+
   if (!thesisTitle || thesisTitle.length > 300) {
-    return res.status(400).json({ message: 'Thesis title is required and must be 300 characters or fewer.' });
+    return res.status(400).json({
+      message:
+        'Thesis title is required and must be 300 characters or fewer.',
+    });
   }
+
   if (!validHttpUrl(documentLink) || documentLink.length > 3000) {
-    return res.status(400).json({ message: 'Please provide a valid HTTP or HTTPS document link.' });
+    return res.status(400).json({
+      message: 'Please provide a valid HTTP or HTTPS document link.',
+    });
   }
+
   if (!members) {
-    return res.status(400).json({ message: `Add 1-${MEMBER_LIMIT} team members and provide each member's name and registration number. Registration numbers must be unique.` });
+    return res.status(400).json({
+      message:
+        `Add 1-${MEMBER_LIMIT} team members and provide each member's ` +
+        'name and registration number. Registration numbers must be unique.',
+    });
   }
+
   if (type === 'proposal') {
     if (!researchArea || researchArea.length > 200) {
-      return res.status(400).json({ message: 'Research area is required and must be 200 characters or fewer.' });
+      return res.status(400).json({
+        message:
+          'Research area is required and must be 200 characters or fewer.',
+      });
     }
+
     if (!preferredSupervisor || preferredSupervisor.length > 200) {
-      return res.status(400).json({ message: 'Preferred supervisor is required and must be 200 characters or fewer.' });
+      return res.status(400).json({
+        message:
+          'Preferred supervisor is required and must be 200 characters or fewer.',
+      });
     }
+
     if (!Number.isFinite(cgpa) || cgpa < 0 || cgpa > 4) {
-      return res.status(400).json({ message: 'CGPA must be between 0.00 and 4.00.' });
+      return res.status(400).json({
+        message: 'CGPA must be between 0.00 and 4.00.',
+      });
     }
   }
 
-  const client = await pool.connect();
-  try {
-    await ensureStudentAccount(req.auth.userId);
+  // Check the authenticated user before opening a database connection.
+  const userId = getAuthenticatedUserId(req);
 
-    // Keep submissions aligned with the periods opened by the director/admin.
-    // Existing TMAS submission_periods table must have type, status, start_date, end_date.
+  if (userId === null || userId === '') {
+    return res.status(401).json({
+      message: 'User ID is missing from the login token. Please log in again.',
+    });
+  }
+
+  let client;
+
+  try {
+    await ensureStudentAccount(userId);
+
+    client = await pool.connect();
+
+    // Check whether the director/admin has opened the submission period.
     const keyword = type === 'proposal' ? '%proposal%' : '%final%';
+
     const period = await client.query(
       `SELECT 1
          FROM submission_periods
@@ -145,7 +267,9 @@ async function saveStudentSubmission(req, res) {
     );
 
     if (!period.rowCount) {
-      return res.status(403).json({ message: 'This submission period is not currently open.' });
+      return res.status(403).json({
+        message: 'This submission period is not currently open.',
+      });
     }
 
     const result = await client.query(
@@ -169,7 +293,7 @@ async function saveStudentSubmission(req, res) {
                  preferred_supervisor, cgpa, team_members, document_link,
                  review_status, submitted_at, updated_at`,
       [
-        req.auth.userId,
+        userId,
         type,
         thesisTitle,
         type === 'proposal' ? researchArea : null,
@@ -181,21 +305,42 @@ async function saveStudentSubmission(req, res) {
     );
 
     return res.status(200).json({
-      message: type === 'proposal' ? 'Thesis proposal saved successfully.' : 'Final thesis report saved successfully.',
+      message:
+        type === 'proposal'
+          ? 'Thesis proposal saved successfully.'
+          : 'Final thesis report saved successfully.',
       submission: toApiSubmission(result.rows[0]),
     });
   } catch (error) {
     console.error('Save student submission failed:', error);
+
     if (error.code === '42P01') {
-      return res.status(500).json({ message: 'A required database table is missing. Run sql/schema.sql and check that submission_periods already exists.' });
+      return res.status(500).json({
+        message:
+          'A required database table is missing. Check sql/schema.sql ' +
+          'and confirm that submission_periods exists.',
+      });
     }
+
     if (error.code === '42703') {
-      return res.status(500).json({ message: 'A required column is missing from submission_periods or user_accounts. See README.md for the expected column names.' });
+      return res.status(500).json({
+        message:
+          'A required database column is missing. Check the column names ' +
+          'in submission_periods and user_accounts.',
+      });
     }
-    return res.status(error.status || 500).json({ message: error.message || 'Could not save the thesis submission.' });
+
+    return res.status(error.status || 500).json({
+      message: error.message || 'Could not save the thesis submission.',
+    });
   } finally {
-    client.release();
+    if (client) {
+      client.release();
+    }
   }
 }
 
-module.exports = { getStudentSubmissions, saveStudentSubmission };
+module.exports = {
+  getStudentSubmissions,
+  saveStudentSubmission,
+};
