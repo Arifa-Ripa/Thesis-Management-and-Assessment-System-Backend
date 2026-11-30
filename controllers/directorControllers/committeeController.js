@@ -1,6 +1,7 @@
 
 const pool = require("../../db");
 
+// Common error handler
 function sendError(res, error) {
   console.error("Committee API error:", error);
 
@@ -31,13 +32,13 @@ const listSessions = async (_req, res) => {
       ORDER BY session_name DESC
     `);
 
-    res.json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 };
 
-// Get all teachers, regardless of category or active status
+// Get all teachers
 const listTeachers = async (_req, res) => {
   try {
     const result = await pool.query(`
@@ -50,13 +51,21 @@ const listTeachers = async (_req, res) => {
         u.full_name,
         u.email
       FROM teachers t
-      JOIN user_accounts u ON u.user_id = t.user_id
-      ORDER BY u.full_name
+      INNER JOIN user_accounts u
+        ON u.user_id = t.user_id
+      ORDER BY u.full_name ASC
     `);
 
-    res.json(result.rows);
+    console.log(
+      "Teachers fetched:",
+      result.rowCount,
+      "Categories:",
+      [...new Set(result.rows.map(row => row.teacher_category))]
+    );
+
+    return res.status(200).json(result.rows);
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 };
 
@@ -69,25 +78,50 @@ const listCommittees = async (_req, res) => {
         s.session_name AS session,
         c.academic_year AS "academicYear",
         c.department,
+
         c.chairman_teacher_id AS "chairmanId",
         chair_u.full_name AS chairman,
+        chair.designation AS "chairmanDesignation",
+        chair.department AS "chairmanDepartment",
+
         c.external_examiner_teacher_id AS "externalExaminerId",
-        COALESCE(ext_u.full_name, c.manual_external_name) AS "externalExaminer",
-        COALESCE(ext.university, c.manual_external_university) AS "externalExaminerUniversity",
-        COALESCE(ext.department, c.manual_external_department) AS "externalExaminerDepartment",
+
+        COALESCE(
+          ext_u.full_name,
+          c.manual_external_name
+        ) AS "externalExaminer",
+
+        COALESCE(
+          ext.university,
+          c.manual_external_university
+        ) AS "externalExaminerUniversity",
+
+        COALESCE(
+          ext.department,
+          c.manual_external_department
+        ) AS "externalExaminerDepartment",
+
         c.group_count AS groups,
+
         COALESCE(members.members, '[]'::json) AS members
+
       FROM thesis_committees c
-      JOIN academic_sessions s
+
+      INNER JOIN academic_sessions s
         ON s.session_id = c.academic_session_id
-      JOIN teachers chair
+
+      LEFT JOIN teachers chair
         ON chair.teacher_id = c.chairman_teacher_id
-      JOIN user_accounts chair_u
+
+      LEFT JOIN user_accounts chair_u
         ON chair_u.user_id = chair.user_id
+
       LEFT JOIN teachers ext
         ON ext.teacher_id = c.external_examiner_teacher_id
+
       LEFT JOIN user_accounts ext_u
         ON ext_u.user_id = ext.user_id
+
       LEFT JOIN LATERAL (
         SELECT json_agg(
           json_build_object(
@@ -99,21 +133,28 @@ const listCommittees = async (_req, res) => {
           )
           ORDER BY u.full_name
         ) AS members
+
         FROM thesis_committee_members cm
-        JOIN teachers t ON t.teacher_id = cm.teacher_id
-        JOIN user_accounts u ON u.user_id = t.user_id
+
+        INNER JOIN teachers t
+          ON t.teacher_id = cm.teacher_id
+
+        INNER JOIN user_accounts u
+          ON u.user_id = t.user_id
+
         WHERE cm.committee_id = c.committee_id
       ) members ON TRUE
+
       ORDER BY c.created_at DESC, c.committee_id DESC
     `);
 
-    res.json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (error) {
-    sendError(res, error);
+    return sendError(res, error);
   }
 };
 
-// Validate committee form data
+// Validate committee form
 function validatePayload(body) {
   const {
     session,
@@ -127,15 +168,19 @@ function validatePayload(body) {
     memberIds,
   } = body;
 
+  const year = Number(academicYear);
+  const chairman = Number(chairmanId);
+
   if (
     !session ||
-    !Number.isInteger(Number(academicYear)) ||
-    Number(academicYear) < 2000 ||
+    !Number.isInteger(year) ||
+    year < 2000 ||
     !String(department || "").trim() ||
     chairmanId === null ||
     chairmanId === undefined ||
     chairmanId === "" ||
-    !Number.isInteger(Number(chairmanId))
+    !Number.isInteger(chairman) ||
+    chairman <= 0
   ) {
     return "Session, valid academic year, department and chairman are required.";
   }
@@ -145,38 +190,47 @@ function validatePayload(body) {
     externalExaminerId !== undefined &&
     externalExaminerId !== "";
 
-  const hasManual = [
+  const manualFields = [
     manualExternalName,
     manualExternalUniversity,
     manualExternalDepartment,
-  ].every(
-    (value) => typeof value === "string" && value.trim()
+  ];
+
+  const hasManual = manualFields.every(
+    value => typeof value === "string" && value.trim()
   );
 
-  if (
-    !(
-      (hasExisting &&
-        !manualExternalName &&
-        !manualExternalUniversity &&
-        !manualExternalDepartment) ||
-      (!hasExisting && hasManual)
-    )
-  ) {
+  const noManual = manualFields.every(
+    value => value === null ||
+      value === undefined ||
+      value === ""
+  );
+
+  if (!((hasExisting && noManual) || (!hasExisting && hasManual))) {
     return "Choose an existing external examiner or provide all three manual external examiner fields.";
+  }
+
+  if (
+    hasExisting &&
+    (!Number.isInteger(Number(externalExaminerId)) ||
+      Number(externalExaminerId) <= 0)
+  ) {
+    return "Invalid external examiner ID.";
   }
 
   if (
     !Array.isArray(memberIds) ||
     memberIds.length > 20 ||
     memberIds.some(
-      (id) =>
+      id =>
         id === null ||
         id === undefined ||
         id === "" ||
-        !Number.isInteger(Number(id))
+        !Number.isInteger(Number(id)) ||
+        Number(id) <= 0
     )
   ) {
-    return "memberIds must be an array of up to 20 teacher IDs.";
+    return "memberIds must be an array of up to 20 valid teacher IDs.";
   }
 
   const ids = memberIds.map(Number);
@@ -185,14 +239,14 @@ function validatePayload(body) {
     return "A teacher cannot be selected more than once.";
   }
 
-  if (ids.includes(Number(chairmanId))) {
+  if (ids.includes(chairman)) {
     return "The chairman cannot also be a general member.";
   }
 
   return null;
 }
 
-// Create or update a committee
+// Create or update committee
 async function saveCommittee(req, res, update) {
   const validationError = validatePayload(req.body || {});
 
@@ -214,12 +268,14 @@ async function saveCommittee(req, res, update) {
     memberIds,
   } = req.body;
 
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
+
     await client.query("BEGIN");
 
-    // Check that the academic session exists
+    // Check academic session
     const sessionResult = await client.query(
       `SELECT session_id
        FROM academic_sessions
@@ -234,7 +290,7 @@ async function saveCommittee(req, res, update) {
       );
     }
 
-    // Chairman can be any existing teacher
+    // Check chairman
     const chairmanResult = await client.query(
       `SELECT teacher_id
        FROM teachers
@@ -249,18 +305,18 @@ async function saveCommittee(req, res, update) {
       );
     }
 
-    const hasExternalExaminer =
+    const hasExternal =
       externalExaminerId !== null &&
       externalExaminerId !== undefined &&
       externalExaminerId !== "";
 
-    // Validate an existing external examiner
-    if (hasExternalExaminer) {
+    // Validate external examiner
+    if (hasExternal) {
       const externalResult = await client.query(
         `SELECT teacher_id
          FROM teachers
          WHERE teacher_id = $1
-           AND teacher_category = 'external'`,
+           AND LOWER(TRIM(teacher_category)) = 'external'`,
         [Number(externalExaminerId)]
       );
 
@@ -272,8 +328,8 @@ async function saveCommittee(req, res, update) {
       }
     }
 
-    // General members can be any existing teachers
-    if (memberIds.length) {
+    // Validate general members
+    if (memberIds.length > 0) {
       const memberResult = await client.query(
         `SELECT teacher_id
          FROM teachers
@@ -281,10 +337,7 @@ async function saveCommittee(req, res, update) {
         [memberIds.map(Number)]
       );
 
-      if (
-        memberResult.rowCount !==
-        new Set(memberIds.map(Number)).size
-      ) {
+      if (memberResult.rowCount !== memberIds.length) {
         throw Object.assign(
           new Error("One or more selected members do not exist."),
           { httpStatus: 400 }
@@ -292,7 +345,7 @@ async function saveCommittee(req, res, update) {
       }
     }
 
-    const externalId = hasExternalExaminer
+    const externalId = hasExternal
       ? Number(externalExaminerId)
       : null;
 
@@ -362,7 +415,7 @@ async function saveCommittee(req, res, update) {
           manual_external_university,
           manual_external_department
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
         RETURNING committee_id`,
         [
           sessionResult.rows[0].session_id,
@@ -379,7 +432,7 @@ async function saveCommittee(req, res, update) {
       committeeId = result.rows[0].committee_id;
     }
 
-    // Save general members
+    // Insert general members
     for (const memberId of memberIds.map(Number)) {
       await client.query(
         `INSERT INTO thesis_committee_members
@@ -397,8 +450,11 @@ async function saveCommittee(req, res, update) {
         : "Committee created successfully.",
       id: committeeId,
     });
+
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
 
     if (error.httpStatus) {
       return res.status(error.httpStatus).json({
@@ -408,7 +464,9 @@ async function saveCommittee(req, res, update) {
 
     return sendError(res, error);
   } finally {
-    client.release();
+    if (client) {
+      client.release();
+    }
   }
 }
 
