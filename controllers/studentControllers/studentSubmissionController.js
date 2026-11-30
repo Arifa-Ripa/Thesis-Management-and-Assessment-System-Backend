@@ -80,6 +80,7 @@ function toApiSubmission(row) {
   return {
     id: row.submission_id,
     type: row.submission_type,
+    academicSessionId: row.academic_session_id,
     thesisTitle: row.thesis_title,
     researchArea: row.research_area || '',
     preferredSupervisor: row.preferred_supervisor || '',
@@ -91,7 +92,6 @@ function toApiSubmission(row) {
     updatedAt: row.updated_at,
   };
 }
-
 // Read the ID created by the authentication middleware.
 function getAuthenticatedUserId(req) {
   return (
@@ -211,6 +211,7 @@ async function getAvailableSupervisors(req, res) {
 }
 
 
+
 async function saveStudentSubmission(req, res) {
   const body = req.body || {};
 
@@ -232,12 +233,14 @@ async function saveStudentSubmission(req, res) {
     type === 'proposal'
   );
 
+  // Validate submission type.
   if (!['proposal', 'final'].includes(type)) {
     return res.status(400).json({
       message: "Submission type must be 'proposal' or 'final'.",
     });
   }
 
+  // Validate title.
   if (!thesisTitle || thesisTitle.length > 300) {
     return res.status(400).json({
       message:
@@ -245,12 +248,14 @@ async function saveStudentSubmission(req, res) {
     });
   }
 
+  // Validate document link.
   if (!validHttpUrl(documentLink) || documentLink.length > 3000) {
     return res.status(400).json({
       message: 'Please provide a valid HTTP or HTTPS document link.',
     });
   }
 
+  // Validate team members.
   if (!members) {
     return res.status(400).json({
       message:
@@ -259,6 +264,7 @@ async function saveStudentSubmission(req, res) {
     });
   }
 
+  // Validate proposal-specific fields.
   if (type === 'proposal') {
     if (!researchArea || researchArea.length > 200) {
       return res.status(400).json({
@@ -281,12 +287,13 @@ async function saveStudentSubmission(req, res) {
     }
   }
 
-  // Check the authenticated user before opening a database connection.
+  // Get authenticated student ID.
   const userId = getAuthenticatedUserId(req);
 
   if (userId === null || userId === '') {
     return res.status(401).json({
-      message: 'User ID is missing from the login token. Please log in again.',
+      message:
+        'User ID is missing from the login token. Please log in again.',
     });
   }
 
@@ -297,17 +304,59 @@ async function saveStudentSubmission(req, res) {
 
     client = await pool.connect();
 
-    // Check whether the director/admin has opened the submission period.
+    // =========================================
+    // GET STUDENT'S ACADEMIC SESSION
+    // =========================================
+
+    const studentResult = await client.query(
+      `
+      SELECT
+          s.academic_session_id
+      FROM students s
+      INNER JOIN academic_sessions a
+          ON a.session_id = s.academic_session_id
+      WHERE s.user_id::text = $1
+      LIMIT 1
+      `,
+      [String(userId)]
+    );
+
+    if (studentResult.rowCount === 0) {
+      return res.status(400).json({
+        message:
+          'Your student account does not have a valid academic session. Please contact the department.',
+      });
+    }
+
+    const academicSessionId =
+      Number(studentResult.rows[0].academic_session_id);
+
+    if (
+      !Number.isInteger(academicSessionId) ||
+      academicSessionId <= 0
+    ) {
+      return res.status(400).json({
+        message:
+          'Your academic session is not properly configured. Please contact the department.',
+      });
+    }
+
+    // =========================================
+    // CHECK SUBMISSION PERIOD
+    // =========================================
+
     const keyword = type === 'proposal' ? '%proposal%' : '%final%';
 
     const period = await client.query(
-      `SELECT 1
-         FROM submission_periods
-        WHERE LOWER(type) LIKE $1
-          AND status IS TRUE
-          AND CURRENT_DATE BETWEEN start_date::date AND end_date::date
-        ORDER BY start_date DESC
-        LIMIT 1`,
+      `
+      SELECT 1
+      FROM submission_periods
+      WHERE LOWER(type) LIKE $1
+        AND status IS TRUE
+        AND CURRENT_DATE BETWEEN start_date::date AND end_date::date
+      ORDER BY start_date DESC
+      LIMIT 1
+      `,
       [keyword]
     );
 
@@ -317,15 +366,35 @@ async function saveStudentSubmission(req, res) {
       });
     }
 
+    // =========================================
+    // INSERT OR UPDATE STUDENT SUBMISSION
+    // =========================================
+
     const result = await client.query(
-      `INSERT INTO thesis_submissions
-         (student_user_id, submission_type, thesis_title, research_area,
-          preferred_supervisor, cgpa, team_members, document_link,
-          review_status, submitted_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8,
-               'Pending Committee Review', NOW(), NOW())
-       ON CONFLICT (student_user_id, submission_type)
-       DO UPDATE SET
+      `
+      INSERT INTO thesis_submissions (
+          student_user_id,
+          academic_session_id,
+          submission_type,
+          thesis_title,
+          research_area,
+          preferred_supervisor,
+          cgpa,
+          team_members,
+          document_link,
+          review_status,
+          submitted_at,
+          updated_at
+      )
+      VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
+          'Pending Committee Review',
+          NOW(),
+          NOW()
+      )
+      ON CONFLICT (student_user_id, submission_type)
+      DO UPDATE SET
+          academic_session_id = EXCLUDED.academic_session_id,
           thesis_title = EXCLUDED.thesis_title,
           research_area = EXCLUDED.research_area,
           preferred_supervisor = EXCLUDED.preferred_supervisor,
@@ -333,12 +402,26 @@ async function saveStudentSubmission(req, res) {
           team_members = EXCLUDED.team_members,
           document_link = EXCLUDED.document_link,
           review_status = 'Pending Committee Review',
+          submitted_at = NOW(),
           updated_at = NOW()
-       RETURNING submission_id, submission_type, thesis_title, research_area,
-                 preferred_supervisor, cgpa, team_members, document_link,
-                 review_status, submitted_at, updated_at`,
+
+      RETURNING
+          submission_id,
+          academic_session_id,
+          submission_type,
+          thesis_title,
+          research_area,
+          preferred_supervisor,
+          cgpa,
+          team_members,
+          document_link,
+          review_status,
+          submitted_at,
+          updated_at
+      `,
       [
         userId,
+        academicSessionId,
         type,
         thesisTitle,
         type === 'proposal' ? researchArea : null,
@@ -356,34 +439,36 @@ async function saveStudentSubmission(req, res) {
           : 'Final thesis report saved successfully.',
       submission: toApiSubmission(result.rows[0]),
     });
+
   } catch (error) {
     console.error('Save student submission failed:', error);
 
     if (error.code === '42P01') {
       return res.status(500).json({
         message:
-          'A required database table is missing. Check sql/schema.sql ' +
-          'and confirm that submission_periods exists.',
+          'A required database table is missing. Check your database schema.',
       });
     }
 
     if (error.code === '42703') {
       return res.status(500).json({
         message:
-          'A required database column is missing. Check the column names ' +
-          'in submission_periods and user_accounts.',
+          'A required database column is missing. Check your database schema.',
       });
     }
 
     return res.status(error.status || 500).json({
-      message: error.message || 'Could not save the thesis submission.',
+      message:
+        error.message || 'Could not save the thesis submission.',
     });
+
   } finally {
     if (client) {
       client.release();
     }
   }
 }
+
 
 module.exports = {
   getStudentSubmissions,
