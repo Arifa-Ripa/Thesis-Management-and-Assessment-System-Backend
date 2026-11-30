@@ -239,3 +239,80 @@ CREATE INDEX IF NOT EXISTS idx_thesis_submissions_student
 
 CREATE INDEX IF NOT EXISTS idx_thesis_submissions_review_status
     ON thesis_submissions (review_status);
+
+
+
+
+ALTER TABLE thesis_submissions
+    ADD COLUMN IF NOT EXISTS supervisor_teacher_id INTEGER
+        REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+    ADD COLUMN IF NOT EXISTS co_supervisor_teacher_id INTEGER
+        REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+    ADD COLUMN IF NOT EXISTS review_feedback TEXT,
+    ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+
+-- NOT VALID = applies to new/changed rows, does not fail on old rows.
+ALTER TABLE thesis_submissions
+    DROP CONSTRAINT IF EXISTS chk_sub_sup_differs,
+    DROP CONSTRAINT IF EXISTS chk_sub_approved_has_supervisors,
+    DROP CONSTRAINT IF EXISTS chk_sub_rejected_has_feedback;
+
+ALTER TABLE thesis_submissions
+    ADD CONSTRAINT chk_sub_sup_differs CHECK (
+        supervisor_teacher_id IS NULL
+        OR co_supervisor_teacher_id IS NULL
+        OR supervisor_teacher_id <> co_supervisor_teacher_id
+    ) NOT VALID,
+    ADD CONSTRAINT chk_sub_approved_has_supervisors CHECK (
+        submission_type <> 'proposal'
+        OR review_status <> 'Approved'
+        OR (supervisor_teacher_id IS NOT NULL
+            AND co_supervisor_teacher_id IS NOT NULL)
+    ) NOT VALID,
+    ADD CONSTRAINT chk_sub_rejected_has_feedback CHECK (
+        submission_type <> 'proposal'
+        OR review_status <> 'Rejected'
+        OR (review_feedback IS NOT NULL AND TRIM(review_feedback) <> '')
+    ) NOT VALID;
+
+-- One row per thesis session once the director finalizes decisions.
+CREATE TABLE IF NOT EXISTS proposal_finalizations (
+    academic_session_id INTEGER PRIMARY KEY
+        REFERENCES academic_sessions(session_id) ON DELETE CASCADE,
+    finalized_by INTEGER REFERENCES user_accounts(user_id),
+    finalized_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_thesis_submissions_supervisor
+    ON thesis_submissions (supervisor_teacher_id);
+
+
+
+
+BEGIN;
+
+-- Add the academic session reference.
+ALTER TABLE thesis_submissions
+ADD COLUMN IF NOT EXISTS academic_session_id INTEGER;
+
+-- Add the foreign key.
+ALTER TABLE thesis_submissions
+ADD CONSTRAINT fk_submission_academic_session
+FOREIGN KEY (academic_session_id)
+REFERENCES academic_sessions(session_id)
+ON DELETE RESTRICT;
+
+-- Assign each submission to its student's academic session.
+UPDATE thesis_submissions ts
+SET academic_session_id = s.academic_session_id
+FROM students s
+WHERE s.user_id::TEXT = ts.student_user_id
+  AND ts.academic_session_id IS NULL;
+
+COMMIT;
+
+UPDATE thesis_submissions ts
+SET academic_session_id = s.academic_session_id
+FROM students s
+WHERE s.user_id::TEXT = ts.student_user_id
+  AND ts.academic_session_id IS NULL;

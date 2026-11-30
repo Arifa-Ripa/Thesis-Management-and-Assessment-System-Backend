@@ -14,6 +14,7 @@ const committeeRoutes = require("./routes/directorRoutes/committeeRoutes")
 const submissionPeriodRoutes = require("./routes/directorRoutes/submissionPeriodRoutes");
 const studentDashboardRoutes = require("./routes/studentRoutes/studentDashboardRoutes");
 const studentSubmissionRoutes = require('./routes/studentRoutes/studentSubmissionRoutes');
+const proposalRoutes = require("./routes/directorRoutes/proposalRoutes");
 
 const app = express();
 
@@ -34,6 +35,7 @@ app.use("/api/committees", committeeRoutes);
 app.use("/api/submission-periods", submissionPeriodRoutes);
 app.use("/api/student/dashboard", studentDashboardRoutes);
 app.use('/api/student/submissions', studentSubmissionRoutes);
+app.use("/api/director/proposals", proposalRoutes);
 
 app.get("/", (req, res) => {
   res.json({ message: "TMAS backend is running." });

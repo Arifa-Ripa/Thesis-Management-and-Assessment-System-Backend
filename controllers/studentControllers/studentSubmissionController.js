@@ -166,6 +166,51 @@ async function getStudentSubmissions(req, res) {
   }
 }
 
+
+async function getAvailableSupervisors(req, res) {
+  try {
+    const userId = getAuthenticatedUserId(req);
+
+    if (userId === null || userId === '') {
+      return res.status(401).json({
+        message: 'Please log in again.',
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT DISTINCT
+          t.teacher_id,
+          ua.full_name,
+          t.designation,
+          tc.academic_session_id
+       FROM students s
+       JOIN thesis_committees tc
+         ON tc.academic_session_id = s.academic_session_id
+       JOIN thesis_committee_members tcm
+         ON tcm.committee_id = tc.committee_id
+       JOIN teachers t
+         ON t.teacher_id = tcm.teacher_id
+       JOIN user_accounts ua
+         ON ua.user_id = t.user_id
+       WHERE s.user_id::text = $1
+         AND LOWER(tc.department) = LOWER(t.department)
+       ORDER BY ua.full_name`,
+      [String(userId)]
+    );
+
+    return res.status(200).json({
+      supervisors: result.rows,
+    });
+  } catch (error) {
+    console.error('Get available supervisors failed:', error);
+
+    return res.status(500).json({
+      message: 'Could not load available supervisors.',
+    });
+  }
+}
+
+
 async function saveStudentSubmission(req, res) {
   const body = req.body || {};
 
@@ -343,4 +388,5 @@ async function saveStudentSubmission(req, res) {
 module.exports = {
   getStudentSubmissions,
   saveStudentSubmission,
+  getAvailableSupervisors,
 };
