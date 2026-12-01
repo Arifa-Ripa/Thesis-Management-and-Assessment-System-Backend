@@ -1,6 +1,9 @@
 
 const pool = require("../../db");
 
+// =====================================================
+// GET /api/director/proposals/sessions
+// =====================================================
 
 const getSessions = async (req, res) => {
     try {
@@ -9,10 +12,9 @@ const getSessions = async (req, res) => {
                 a.session_id,
                 a.session_name,
                 COUNT(ts.submission_id)::INTEGER AS group_count,
-                EXISTS (
-                    SELECT 1
-                    FROM proposal_finalizations pf
-                    WHERE pf.academic_session_id = a.session_id
+                BOOL_OR(
+                    ts.decided_at IS NOT NULL
+                    AND ts.review_status IN ('Approved', 'Rejected')
                 ) AS finalized
             FROM academic_sessions a
             LEFT JOIN thesis_submissions ts
@@ -27,7 +29,7 @@ const getSessions = async (req, res) => {
                 id: row.session_id,
                 name: row.session_name,
                 groupCount: row.group_count,
-                finalized: row.finalized,
+                finalized: row.finalized || false,
             })),
         });
     } catch (error) {
@@ -41,7 +43,6 @@ const getSessions = async (req, res) => {
 
 // =====================================================
 // GET /api/director/proposals/teachers
-// Load teachers for supervisor selection
 // =====================================================
 
 const getTeachers = async (req, res) => {
@@ -90,12 +91,67 @@ const mapProposal = (row) => {
         members = [];
     }
 
-    const statusMap = {
+    const finalStatusMap = {
         "Pending Committee Review": "Pending",
         "Under Review": "Pending",
         "Approved": "Approved",
         "Rejected": "Rejected",
     };
+
+    const finalStatus =
+        finalStatusMap[row.review_status] || "Pending";
+
+    const isFinalized = row.finalized === true;
+
+    const isDraftApproved =
+        row.draft_decision === "Approved";
+
+    const isDraftRejected =
+        row.draft_decision === "Rejected";
+
+    const proposalStatus = isFinalized
+        ? finalStatus
+        : (row.draft_decision || finalStatus);
+
+    const supervisorId = isFinalized
+        ? row.supervisor_teacher_id
+        : (
+            isDraftApproved
+                ? row.draft_supervisor_teacher_id
+                : null
+        );
+
+    const coSupervisorId = isFinalized
+        ? row.co_supervisor_teacher_id
+        : (
+            isDraftApproved
+                ? row.draft_co_supervisor_teacher_id
+                : null
+        );
+
+    const supervisorName = isFinalized
+        ? row.supervisor_name
+        : (
+            isDraftApproved
+                ? row.draft_supervisor_name
+                : ""
+        );
+
+    const coSupervisorName = isFinalized
+        ? row.co_supervisor_name
+        : (
+            isDraftApproved
+                ? row.draft_co_supervisor_name
+                : ""
+        );
+
+    const feedback = isFinalized
+        ? (row.review_feedback || "")
+        : (
+            isDraftRejected
+                ? (row.draft_review_feedback || "")
+                : ""
+        );
 
     return {
         id: row.submission_id,
@@ -115,36 +171,38 @@ const mapProposal = (row) => {
         researchArea: row.research_area || "",
         proposalDocument: row.document_link || "",
 
-        proposalStatus:
-            statusMap[row.review_status] || "Pending",
+        proposalStatus,
+
+        draftDecision: isFinalized
+            ? null
+            : (row.draft_decision || null),
 
         preferredSupervisor: row.preferred_supervisor || "",
 
-        // IDs are used as select values in React.
-        supervisorId: row.supervisor_teacher_id
-            ? String(row.supervisor_teacher_id)
+        supervisorId: supervisorId
+            ? String(supervisorId)
             : "",
 
-        coSupervisorId: row.co_supervisor_teacher_id
-            ? String(row.co_supervisor_teacher_id)
+        coSupervisorId: coSupervisorId
+            ? String(coSupervisorId)
             : "",
 
-        // Names are used for display.
-        supervisor: row.supervisor_name || "",
-        coSupervisor: row.co_supervisor_name || "",
-
-        feedback: row.review_feedback || "",
+        supervisor: supervisorName || "",
+        coSupervisor: coSupervisorName || "",
+        feedback,
 
         proposalSubmitted: row.submitted_at,
+
         approvedDate:
-            row.review_status === "Approved"
+            isFinalized && row.review_status === "Approved"
                 ? row.decided_at
                 : null,
 
         session: row.session_name,
         sessionId: row.academic_session_id,
 
-        finalized: row.finalized,
+        // Finalization is tracked per proposal, not per session.
+        finalized: isFinalized,
     };
 };
 
@@ -152,7 +210,6 @@ const mapProposal = (row) => {
 // =====================================================
 // GET /api/director/proposals
 // Optional query: ?sessionId=1
-// Load proposals for all sessions or one session
 // =====================================================
 
 const getProposals = async (req, res) => {
@@ -185,6 +242,10 @@ const getProposals = async (req, res) => {
                 ts.supervisor_teacher_id,
                 ts.co_supervisor_teacher_id,
                 ts.review_feedback,
+                ts.draft_decision,
+                ts.draft_supervisor_teacher_id,
+                ts.draft_co_supervisor_teacher_id,
+                ts.draft_review_feedback,
                 ts.submitted_at,
                 ts.decided_at,
                 a.session_name,
@@ -192,11 +253,12 @@ const getProposals = async (req, res) => {
                 supervisor.full_name AS supervisor_name,
                 co_supervisor.full_name AS co_supervisor_name,
 
-                EXISTS (
-                    SELECT 1
-                    FROM proposal_finalizations pf
-                    WHERE pf.academic_session_id =
-                        ts.academic_session_id
+                draft_supervisor.full_name AS draft_supervisor_name,
+                draft_co_supervisor.full_name AS draft_co_supervisor_name,
+
+                (
+                    ts.decided_at IS NOT NULL
+                    AND ts.review_status IN ('Approved', 'Rejected')
                 ) AS finalized
 
             FROM thesis_submissions ts
@@ -216,6 +278,18 @@ const getProposals = async (req, res) => {
             LEFT JOIN user_accounts co_supervisor
                 ON co_supervisor.user_id = cst.user_id
 
+            LEFT JOIN teachers dst
+                ON dst.teacher_id = ts.draft_supervisor_teacher_id
+
+            LEFT JOIN user_accounts draft_supervisor
+                ON draft_supervisor.user_id = dst.user_id
+
+            LEFT JOIN teachers dcst
+                ON dcst.teacher_id = ts.draft_co_supervisor_teacher_id
+
+            LEFT JOIN user_accounts draft_co_supervisor
+                ON draft_co_supervisor.user_id = dcst.user_id
+
             WHERE ts.submission_type = 'proposal'
               AND (
                     $1::INTEGER IS NULL
@@ -230,14 +304,18 @@ const getProposals = async (req, res) => {
             [sessionId]
         );
 
+        // Kept for compatibility with any existing frontend code.
+        // Do not use this list to lock an entire academic session.
         const finalizedResult = await pool.query(`
-            SELECT academic_session_id
-            FROM proposal_finalizations
+            SELECT DISTINCT academic_session_id
+            FROM thesis_submissions
+            WHERE submission_type = 'proposal'
+              AND decided_at IS NOT NULL
+              AND review_status IN ('Approved', 'Rejected')
         `);
 
         res.status(200).json({
             groups: result.rows.map(mapProposal),
-
             finalizedSessions: finalizedResult.rows.map(
                 (row) => row.academic_session_id
             ),
@@ -253,13 +331,14 @@ const getProposals = async (req, res) => {
 
 // =====================================================
 // PATCH /api/director/proposals/:id
-// Save supervisor assignment or rejection feedback
+// Save a draft decision for an individual proposal.
 // =====================================================
 
 const updateProposal = async (req, res) => {
     const submissionId = Number(req.params.id);
 
     const {
+        draftDecision,
         supervisorId,
         coSupervisorId,
         feedback = "",
@@ -271,6 +350,12 @@ const updateProposal = async (req, res) => {
     ) {
         return res.status(400).json({
             message: "Invalid proposal ID.",
+        });
+    }
+
+    if (!["Approved", "Rejected"].includes(draftDecision)) {
+        return res.status(400).json({
+            message: "Select a valid draft decision.",
         });
     }
 
@@ -290,41 +375,40 @@ const updateProposal = async (req, res) => {
             ? null
             : Number(coSupervisorId);
 
-    if (
-        (supervisor !== null &&
-            (!Number.isInteger(supervisor) || supervisor <= 0)) ||
-        (coSupervisor !== null &&
-            (!Number.isInteger(coSupervisor) ||
-                coSupervisor <= 0))
-    ) {
-        return res.status(400).json({
-            message: "Invalid teacher selection.",
-        });
-    }
-
-    if (
-        supervisor !== null &&
-        supervisor === coSupervisor
-    ) {
-        return res.status(400).json({
-            message:
-                "Supervisor and Co-Supervisor must be different.",
-        });
-    }
-
     const cleanFeedback = feedback.trim();
 
-    // Current decision rule:
-    // Feedback entered = Rejected
-    // Both supervisors assigned = Approved
-    // Otherwise = Under Review
+    if (draftDecision === "Approved") {
+        if (
+            !Number.isInteger(supervisor) ||
+            supervisor <= 0 ||
+            !Number.isInteger(coSupervisor) ||
+            coSupervisor <= 0
+        ) {
+            return res.status(400).json({
+                message:
+                    "Select both a supervisor and a co-supervisor.",
+            });
+        }
 
-    let status = "Under Review";
+        if (supervisor === coSupervisor) {
+            return res.status(400).json({
+                message:
+                    "Supervisor and Co-Supervisor must be different.",
+            });
+        }
 
-    if (cleanFeedback) {
-        status = "Rejected";
-    } else if (supervisor && coSupervisor) {
-        status = "Approved";
+        if (cleanFeedback) {
+            return res.status(400).json({
+                message:
+                    "Approval drafts cannot contain rejection feedback.",
+            });
+        }
+    }
+
+    if (draftDecision === "Rejected" && !cleanFeedback) {
+        return res.status(400).json({
+            message: "Please provide rejection feedback.",
+        });
     }
 
     const client = await pool.connect();
@@ -332,29 +416,30 @@ const updateProposal = async (req, res) => {
     try {
         await client.query("BEGIN");
 
-        const proposalResult = await client.query(
+        // First, get the session ID without locking the proposal.
+        const proposalInfo = await client.query(
             `
-            SELECT submission_id, academic_session_id
+            SELECT academic_session_id
             FROM thesis_submissions
             WHERE submission_id = $1
               AND submission_type = 'proposal'
-            FOR UPDATE
             `,
             [submissionId]
         );
 
-        if (proposalResult.rowCount === 0) {
+        if (proposalInfo.rowCount === 0) {
             await client.query("ROLLBACK");
+
             return res.status(404).json({
                 message: "Proposal not found.",
             });
         }
 
         const sessionId =
-            proposalResult.rows[0].academic_session_id;
+            proposalInfo.rows[0].academic_session_id;
 
-        // Lock the session to prevent a decision from racing
-        // against finalization.
+        // Lock the session first.
+        // This uses the same lock order as finalizeProposals.
         await client.query(
             `
             SELECT session_id
@@ -365,85 +450,90 @@ const updateProposal = async (req, res) => {
             [sessionId]
         );
 
-        const finalizedResult = await client.query(
+        // Now lock the individual proposal.
+        const proposalResult = await client.query(
             `
-            SELECT 1
-            FROM proposal_finalizations
-            WHERE academic_session_id = $1
+            SELECT
+                submission_id,
+                academic_session_id,
+                decided_at,
+                review_status
+            FROM thesis_submissions
+            WHERE submission_id = $1
+              AND submission_type = 'proposal'
+            FOR UPDATE
             `,
-            [sessionId]
+            [submissionId]
         );
 
-        if (finalizedResult.rowCount > 0) {
+        if (proposalResult.rowCount === 0) {
             await client.query("ROLLBACK");
-            return res.status(409).json({
-                message:
-                    "This session has already been finalized.",
+
+            return res.status(404).json({
+                message: "Proposal not found.",
             });
         }
 
-        // Check that selected teachers exist.
-        const teacherIds = [supervisor, coSupervisor].filter(
-            (id) => id !== null
-        );
+        const proposal = proposalResult.rows[0];
 
-        if (teacherIds.length > 0) {
-            const teacherResult = await client.query(
-                `
-                SELECT teacher_id
-                FROM teachers
-                WHERE teacher_id = ANY($1::INTEGER[])
-                `,
-                [teacherIds]
-            );
+        // Prevent editing an already finalized proposal.
+        if (
+            proposal.decided_at !== null &&
+            ["Approved", "Rejected"].includes(
+                proposal.review_status
+            )
+        ) {
+            await client.query("ROLLBACK");
 
-            if (teacherResult.rowCount !== teacherIds.length) {
-                await client.query("ROLLBACK");
-                return res.status(400).json({
-                    message: "Selected teacher does not exist.",
-                });
-            }
+            return res.status(409).json({
+                message: "This proposal has already been finalized.",
+            });
         }
 
         const updateResult = await client.query(
             `
             UPDATE thesis_submissions
             SET
-                supervisor_teacher_id = $2,
-                co_supervisor_teacher_id = $3,
-                review_feedback = $4,
-                review_status = $5,
-                decided_at = CURRENT_TIMESTAMP,
+                draft_decision = $2,
+                draft_supervisor_teacher_id = $3,
+                draft_co_supervisor_teacher_id = $4,
+                draft_review_feedback = $5,
                 updated_at = CURRENT_TIMESTAMP
             WHERE submission_id = $1
               AND submission_type = 'proposal'
-            RETURNING submission_id
+              AND decided_at IS NULL
             `,
             [
                 submissionId,
-                supervisor,
-                coSupervisor,
-                cleanFeedback || null,
-                status,
+                draftDecision,
+                draftDecision === "Approved" ? supervisor : null,
+                draftDecision === "Approved" ? coSupervisor : null,
+                draftDecision === "Rejected" ? cleanFeedback : null,
             ]
         );
 
+        if (updateResult.rowCount === 0) {
+            await client.query("ROLLBACK");
+
+            return res.status(409).json({
+                message: "This proposal can no longer be edited.",
+            });
+        }
+
         await client.query("COMMIT");
 
-        res.status(200).json({
-            message: "Proposal updated successfully.",
-            status:
-                status === "Under Review"
-                    ? "Pending"
-                    : status,
-            submissionId: updateResult.rows[0].submission_id,
+        return res.status(200).json({
+            message: "Draft decision saved successfully.",
+            submissionId,
+            draftDecision,
         });
     } catch (error) {
         await client.query("ROLLBACK");
+
         console.error("updateProposal:", error);
 
-        res.status(500).json({
-            message: "Failed to update proposal.",
+        return res.status(500).json({
+            message: "Failed to save draft decision.",
         });
     } finally {
         client.release();
@@ -453,7 +543,7 @@ const updateProposal = async (req, res) => {
 
 // =====================================================
 // POST /api/director/proposals/sessions/:sessionId/finalize
-// Finalize decisions for one academic session
+// Finalize ONLY proposals that have not been finalized yet.
 // =====================================================
 
 const finalizeProposals = async (req, res) => {
@@ -470,6 +560,7 @@ const finalizeProposals = async (req, res) => {
     try {
         await client.query("BEGIN");
 
+        // Lock the academic session first.
         const sessionResult = await client.query(
             `
             SELECT session_id
@@ -482,122 +573,167 @@ const finalizeProposals = async (req, res) => {
 
         if (sessionResult.rowCount === 0) {
             await client.query("ROLLBACK");
+
             return res.status(404).json({
                 message: "Academic session not found.",
             });
         }
 
-        const existingResult = await client.query(
-            `
-            SELECT 1
-            FROM proposal_finalizations
-            WHERE academic_session_id = $1
-            `,
-            [sessionId]
-        );
-
-        if (existingResult.rowCount > 0) {
-            await client.query("ROLLBACK");
-            return res.status(409).json({
-                message: "This session is already finalized.",
-            });
-        }
-
+        // Select only proposals that have not been finalized.
         const proposalResult = await client.query(
             `
             SELECT
                 submission_id,
-                review_status,
-                supervisor_teacher_id,
-                co_supervisor_teacher_id,
-                review_feedback
+                draft_decision,
+                draft_supervisor_teacher_id,
+                draft_co_supervisor_teacher_id,
+                draft_review_feedback
             FROM thesis_submissions
             WHERE academic_session_id = $1
               AND submission_type = 'proposal'
+              AND decided_at IS NULL
+            ORDER BY submission_id
+            FOR UPDATE
             `,
             [sessionId]
         );
 
         if (proposalResult.rowCount === 0) {
             await client.query("ROLLBACK");
+
             return res.status(400).json({
-                message: "There are no proposals to finalize.",
+                message: "There are no new proposals to finalize.",
             });
         }
 
-        const pending = proposalResult.rows.filter(
-            (proposal) =>
-                !["Approved", "Rejected"].includes(
-                    proposal.review_status
-                )
+        // Check that every new proposal has a complete draft.
+        const incompleteDrafts = proposalResult.rows.filter(
+            (proposal) => {
+                if (
+                    !["Approved", "Rejected"].includes(
+                        proposal.draft_decision
+                    )
+                ) {
+                    return true;
+                }
+
+                if (proposal.draft_decision === "Approved") {
+                    return (
+                        !proposal.draft_supervisor_teacher_id ||
+                        !proposal.draft_co_supervisor_teacher_id ||
+                        proposal.draft_supervisor_teacher_id ===
+                            proposal.draft_co_supervisor_teacher_id
+                    );
+                }
+
+                if (proposal.draft_decision === "Rejected") {
+                    return !proposal.draft_review_feedback?.trim();
+                }
+
+                return true;
+            }
         );
 
-        if (pending.length > 0) {
+        if (incompleteDrafts.length > 0) {
             await client.query("ROLLBACK");
+
             return res.status(400).json({
                 message:
-                    "Complete all pending proposals before finalizing.",
-                pendingCount: pending.length,
+                    "Complete every new proposal decision before finalizing.",
+                incompleteCount: incompleteDrafts.length,
             });
         }
 
-        const invalidApproved = proposalResult.rows.filter(
-            (proposal) =>
-                proposal.review_status === "Approved" &&
-                (
-                    !proposal.supervisor_teacher_id ||
-                    !proposal.co_supervisor_teacher_id ||
-                    proposal.supervisor_teacher_id ===
-                        proposal.co_supervisor_teacher_id
-                )
+        const submissionIds = proposalResult.rows.map(
+            (proposal) => proposal.submission_id
         );
 
-        if (invalidApproved.length > 0) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                message:
-                    "Every approved proposal must have two different supervisors.",
-            });
-        }
-
-        const invalidRejected = proposalResult.rows.filter(
-            (proposal) =>
-                proposal.review_status === "Rejected" &&
-                !proposal.review_feedback?.trim()
-        );
-
-        if (invalidRejected.length > 0) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                message:
-                    "Every rejected proposal must have feedback.",
-            });
-        }
-
-        await client.query(
+        // Finalize only these new proposals.
+        const updateResult = await client.query(
             `
-            INSERT INTO proposal_finalizations (
-                academic_session_id,
-                finalized_by,
-                finalized_at
-            )
-            VALUES ($1, $2, CURRENT_TIMESTAMP)
+            UPDATE thesis_submissions
+            SET
+                review_status = draft_decision,
+
+                supervisor_teacher_id = CASE
+                    WHEN draft_decision = 'Approved'
+                    THEN draft_supervisor_teacher_id
+                    ELSE NULL
+                END,
+
+                co_supervisor_teacher_id = CASE
+                    WHEN draft_decision = 'Approved'
+                    THEN draft_co_supervisor_teacher_id
+                    ELSE NULL
+                END,
+
+                review_feedback = CASE
+                    WHEN draft_decision = 'Rejected'
+                    THEN draft_review_feedback
+                    ELSE NULL
+                END,
+
+                decided_at = CURRENT_TIMESTAMP,
+
+                draft_decision = NULL,
+                draft_supervisor_teacher_id = NULL,
+                draft_co_supervisor_teacher_id = NULL,
+                draft_review_feedback = NULL,
+
+                updated_at = CURRENT_TIMESTAMP
+
+            WHERE submission_id = ANY($1::INTEGER[])
+              AND decided_at IS NULL
+
+            RETURNING submission_id
+            `,
+            [submissionIds]
+        );
+
+        // Keep the session's latest finalization record updated.
+        // This record is informational; it does not lock the session.
+        const existingFinalization = await client.query(
+            `
+            UPDATE proposal_finalizations
+            SET
+                finalized_by = $2,
+                finalized_at = CURRENT_TIMESTAMP
+            WHERE academic_session_id = $1
             `,
             [sessionId, req.user.user_id]
         );
 
+        if (existingFinalization.rowCount === 0) {
+            await client.query(
+                `
+                INSERT INTO proposal_finalizations (
+                    academic_session_id,
+                    finalized_by,
+                    finalized_at
+                )
+                VALUES ($1, $2, CURRENT_TIMESTAMP)
+                `,
+                [sessionId, req.user.user_id]
+            );
+        }
+
         await client.query("COMMIT");
 
-        res.status(200).json({
-            message: "Proposal decisions finalized successfully.",
+        return res.status(200).json({
+            message: "New proposal decisions finalized successfully.",
             finalized: true,
             sessionId,
+            finalizedCount: updateResult.rowCount,
+            submissionIds: updateResult.rows.map(
+                (row) => row.submission_id
+            ),
         });
     } catch (error) {
         await client.query("ROLLBACK");
+
         console.error("finalizeProposals:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             message: "Failed to finalize proposals.",
         });
     } finally {

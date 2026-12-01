@@ -3,6 +3,10 @@ const pool = require('../../db');
 
 const MEMBER_LIMIT = 10;
 
+// =========================================
+// HELPERS
+// =========================================
+
 function cleanText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -13,6 +17,7 @@ function normalizeMembers(value, requireCgpa = false) {
 
   const members = value.map((member) => {
     const rawCgpa = member?.cgpa;
+
     const hasCgpa =
       rawCgpa !== '' &&
       rawCgpa !== undefined &&
@@ -20,9 +25,11 @@ function normalizeMembers(value, requireCgpa = false) {
 
     return {
       name: cleanText(member?.name),
+
       registration: cleanText(
         member?.registration ?? member?.registrationNo
       ),
+
       ...(requireCgpa || hasCgpa
         ? { cgpa: hasCgpa ? Number(rawCgpa) : NaN }
         : {}),
@@ -43,7 +50,6 @@ function normalizeMembers(value, requireCgpa = false) {
     return null;
   }
 
-  // Validate CGPA wherever it is required or provided.
   if (
     members.some(
       (member) =>
@@ -70,7 +76,11 @@ function normalizeMembers(value, requireCgpa = false) {
 function validHttpUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+
+    return (
+      url.protocol === 'http:' ||
+      url.protocol === 'https:'
+    );
   } catch {
     return false;
   }
@@ -92,7 +102,7 @@ function toApiSubmission(row) {
     updatedAt: row.updated_at,
   };
 }
-// Read the ID created by the authentication middleware.
+
 function getAuthenticatedUserId(req) {
   return (
     req.user?.user_id ??
@@ -102,12 +112,23 @@ function getAuthenticatedUserId(req) {
   );
 }
 
+// =========================================
+// CHECK STUDENT ACCOUNT
+// =========================================
+
 async function ensureStudentAccount(userId) {
   const result = await pool.query(
-    `SELECT user_id::text AS user_id, account_type
-       FROM user_accounts
-      WHERE user_id::text = $1
-      LIMIT 1`,
+    `
+    SELECT
+        user_id::text AS user_id,
+        account_type
+
+    FROM user_accounts
+
+    WHERE user_id::text = $1
+
+    LIMIT 1
+    `,
     [String(userId)]
   );
 
@@ -115,6 +136,7 @@ async function ensureStudentAccount(userId) {
     const error = new Error(
       'The logged-in account was not found. Please log out and log in again.'
     );
+
     error.status = 401;
     throw error;
   }
@@ -127,10 +149,15 @@ async function ensureStudentAccount(userId) {
     const error = new Error(
       'Only student accounts can submit thesis documents.'
     );
+
     error.status = 403;
     throw error;
   }
 }
+
+// =========================================
+// GET STUDENT SUBMISSIONS
+// =========================================
 
 async function getStudentSubmissions(req, res) {
   try {
@@ -145,18 +172,33 @@ async function getStudentSubmissions(req, res) {
     await ensureStudentAccount(userId);
 
     const result = await pool.query(
-      `SELECT submission_id, submission_type, thesis_title, research_area,
-              preferred_supervisor, cgpa, team_members, document_link,
-              review_status, submitted_at, updated_at
-         FROM thesis_submissions
-        WHERE student_user_id::text = $1
-        ORDER BY submitted_at DESC`,
+      `
+      SELECT
+          submission_id,
+          submission_type,
+          thesis_title,
+          research_area,
+          preferred_supervisor,
+          cgpa,
+          team_members,
+          document_link,
+          review_status,
+          submitted_at,
+          updated_at
+
+      FROM thesis_submissions
+
+      WHERE student_user_id::text = $1
+
+      ORDER BY submitted_at DESC
+      `,
       [String(userId)]
     );
 
     return res.json({
       submissions: result.rows.map(toApiSubmission),
     });
+
   } catch (error) {
     console.error('Get student submissions failed:', error);
 
@@ -166,6 +208,9 @@ async function getStudentSubmissions(req, res) {
   }
 }
 
+// =========================================
+// GET AVAILABLE SUPERVISORS
+// =========================================
 
 async function getAvailableSupervisors(req, res) {
   try {
@@ -178,29 +223,39 @@ async function getAvailableSupervisors(req, res) {
     }
 
     const result = await pool.query(
-      `SELECT DISTINCT
+      `
+      SELECT DISTINCT
           t.teacher_id,
           ua.full_name,
           t.designation,
           tc.academic_session_id
-       FROM students s
-       JOIN thesis_committees tc
-         ON tc.academic_session_id = s.academic_session_id
-       JOIN thesis_committee_members tcm
-         ON tcm.committee_id = tc.committee_id
-       JOIN teachers t
-         ON t.teacher_id = tcm.teacher_id
-       JOIN user_accounts ua
-         ON ua.user_id = t.user_id
-       WHERE s.user_id::text = $1
-         AND LOWER(tc.department) = LOWER(t.department)
-       ORDER BY ua.full_name`,
+
+      FROM students s
+
+      JOIN thesis_committees tc
+          ON tc.academic_session_id = s.academic_session_id
+
+      JOIN thesis_committee_members tcm
+          ON tcm.committee_id = tc.committee_id
+
+      JOIN teachers t
+          ON t.teacher_id = tcm.teacher_id
+
+      JOIN user_accounts ua
+          ON ua.user_id = t.user_id
+
+      WHERE s.user_id::text = $1
+        AND LOWER(tc.department) = LOWER(t.department)
+
+      ORDER BY ua.full_name
+      `,
       [String(userId)]
     );
 
     return res.status(200).json({
       supervisors: result.rows,
     });
+
   } catch (error) {
     console.error('Get available supervisors failed:', error);
 
@@ -210,12 +265,15 @@ async function getAvailableSupervisors(req, res) {
   }
 }
 
-
+// =========================================
+// SAVE STUDENT SUBMISSION
+// =========================================
 
 async function saveStudentSubmission(req, res) {
   const body = req.body || {};
 
   const type = cleanText(body.type).toLowerCase();
+
   const thesisTitle = cleanText(body.thesisTitle);
   const documentLink = cleanText(body.documentLink);
   const researchArea = cleanText(body.researchArea);
@@ -311,11 +369,16 @@ async function saveStudentSubmission(req, res) {
     const studentResult = await client.query(
       `
       SELECT
+          s.student_id,
           s.academic_session_id
+
       FROM students s
+
       INNER JOIN academic_sessions a
           ON a.session_id = s.academic_session_id
+
       WHERE s.user_id::text = $1
+
       LIMIT 1
       `,
       [String(userId)]
@@ -328,8 +391,11 @@ async function saveStudentSubmission(req, res) {
       });
     }
 
-    const academicSessionId =
-      Number(studentResult.rows[0].academic_session_id);
+    const studentId = studentResult.rows[0].student_id;
+
+    const academicSessionId = Number(
+      studentResult.rows[0].academic_session_id
+    );
 
     if (
       !Number.isInteger(academicSessionId) ||
@@ -342,6 +408,50 @@ async function saveStudentSubmission(req, res) {
     }
 
     // =========================================
+    // CHECK THESIS GROUP MEMBERSHIP
+    // =========================================
+
+    // Only proposal submissions require group membership.
+    if (type === 'proposal') {
+      const groupResult = await client.query(
+        `
+        SELECT EXISTS (
+            SELECT 1
+
+            FROM thesis_enrollments te
+
+            INNER JOIN thesis_group_members tgm
+                ON tgm.enrollment_id = te.enrollment_id
+                AND tgm.thesis_session_id = te.thesis_session_id
+
+            WHERE te.enrollment_id = (
+                SELECT te2.enrollment_id
+
+                FROM thesis_enrollments te2
+
+                WHERE te2.student_id = $1
+                  AND te2.status = 'Enrolled'
+
+                ORDER BY
+                    te2.created_at DESC,
+                    te2.enrollment_id DESC
+
+                LIMIT 1
+            )
+        ) AS has_group
+        `,
+        [studentId]
+      );
+
+      if (!groupResult.rows[0].has_group) {
+        return res.status(403).json({
+          message:
+            'You must create a thesis group or join an existing group before submitting a proposal.',
+        });
+      }
+    }
+
+    // =========================================
     // CHECK SUBMISSION PERIOD
     // =========================================
 
@@ -350,11 +460,15 @@ async function saveStudentSubmission(req, res) {
     const period = await client.query(
       `
       SELECT 1
+
       FROM submission_periods
+
       WHERE LOWER(type) LIKE $1
         AND status IS TRUE
         AND CURRENT_DATE BETWEEN start_date::date AND end_date::date
+
       ORDER BY start_date DESC
+
       LIMIT 1
       `,
       [keyword]
@@ -386,13 +500,16 @@ async function saveStudentSubmission(req, res) {
           submitted_at,
           updated_at
       )
+
       VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
           'Pending Committee Review',
           NOW(),
           NOW()
       )
+
       ON CONFLICT (student_user_id, submission_type)
+
       DO UPDATE SET
           academic_session_id = EXCLUDED.academic_session_id,
           thesis_title = EXCLUDED.thesis_title,
@@ -437,6 +554,7 @@ async function saveStudentSubmission(req, res) {
         type === 'proposal'
           ? 'Thesis proposal saved successfully.'
           : 'Final thesis report saved successfully.',
+
       submission: toApiSubmission(result.rows[0]),
     });
 
@@ -469,6 +587,9 @@ async function saveStudentSubmission(req, res) {
   }
 }
 
+// =========================================
+// EXPORT
+// =========================================
 
 module.exports = {
   getStudentSubmissions,

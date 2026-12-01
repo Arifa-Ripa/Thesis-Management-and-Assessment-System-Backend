@@ -436,3 +436,19 @@ CREATE TABLE thesis_group_invitations (
 CREATE UNIQUE INDEX uq_pending_group_invitation
 ON thesis_group_invitations(group_id, invitee_enrollment_id)
 WHERE invitation_status = 'Pending';
+
+---------------
+ALTER TABLE thesis_submissions
+ADD COLUMN IF NOT EXISTS draft_decision VARCHAR(20),
+ADD COLUMN IF NOT EXISTS draft_supervisor_teacher_id INTEGER
+    REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+ADD COLUMN IF NOT EXISTS draft_co_supervisor_teacher_id INTEGER
+    REFERENCES teachers(teacher_id) ON DELETE RESTRICT,
+ADD COLUMN IF NOT EXISTS draft_review_feedback TEXT;
+
+ALTER TABLE thesis_submissions
+ADD CONSTRAINT thesis_submissions_draft_decision_check
+CHECK (
+    draft_decision IS NULL
+    OR draft_decision IN ('Approved', 'Rejected')
+);
