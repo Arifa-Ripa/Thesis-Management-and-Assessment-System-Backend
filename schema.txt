@@ -452,3 +452,121 @@ CHECK (
     draft_decision IS NULL
     OR draft_decision IN ('Approved', 'Rejected')
 );
+
+
+-----------------------------------------------------------------
+--supervisor_submission_posts
+
+
+CREATE TABLE supervisor_submission_posts (
+    post_id SERIAL PRIMARY KEY,
+
+    supervisor_teacher_id INTEGER NOT NULL
+        REFERENCES teachers(teacher_id)
+        ON DELETE RESTRICT,
+
+    title VARCHAR(200) NOT NULL,
+    instructions TEXT,
+
+    deadline DATE NOT NULL,
+
+    status VARCHAR(20) NOT NULL DEFAULT 'Open'
+        CHECK (status IN ('Open', 'Closed')),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (TRIM(title) <> '')
+);
+
+
+CREATE TABLE supervisor_post_groups (
+    post_id INTEGER NOT NULL
+        REFERENCES supervisor_submission_posts(post_id)
+        ON DELETE CASCADE,
+
+    group_id INTEGER NOT NULL,
+    thesis_session_id INTEGER NOT NULL,
+
+    PRIMARY KEY (post_id, group_id),
+
+    CONSTRAINT uq_post_group_session
+        UNIQUE (post_id, group_id, thesis_session_id),
+
+    CONSTRAINT fk_post_group
+        FOREIGN KEY (group_id, thesis_session_id)
+        REFERENCES thesis_groups(group_id, thesis_session_id)
+        ON DELETE CASCADE
+);
+
+
+CREATE TABLE supervisor_group_submissions (
+    submission_id SERIAL PRIMARY KEY,
+
+    post_id INTEGER NOT NULL,
+    group_id INTEGER NOT NULL,
+    thesis_session_id INTEGER NOT NULL,
+
+    thesis_title VARCHAR(300),
+
+    document_link TEXT,
+
+    submitted_by_user_id INTEGER
+        REFERENCES user_accounts(user_id)
+        ON DELETE SET NULL,
+
+    submitted_at TIMESTAMPTZ,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_post_group_submission
+        UNIQUE (post_id, group_id),
+
+    CONSTRAINT fk_group_post_submission
+        FOREIGN KEY (post_id, group_id, thesis_session_id)
+        REFERENCES supervisor_post_groups(
+            post_id,
+            group_id,
+            thesis_session_id
+        )
+        ON DELETE CASCADE,
+
+    CONSTRAINT chk_group_submission_details
+        CHECK (
+            (
+                submitted_at IS NULL
+                AND document_link IS NULL
+                AND thesis_title IS NULL
+            )
+            OR
+            (
+                submitted_at IS NOT NULL
+                AND document_link IS NOT NULL
+                AND TRIM(document_link) <> ''
+                AND thesis_title IS NOT NULL
+                AND TRIM(thesis_title) <> ''
+            )
+        )
+);
+
+
+CREATE INDEX idx_supervisor_posts_teacher
+ON supervisor_submission_posts(supervisor_teacher_id);
+
+CREATE INDEX idx_supervisor_posts_status
+ON supervisor_submission_posts(status);
+
+CREATE INDEX idx_supervisor_post_groups_group
+ON supervisor_post_groups(group_id, thesis_session_id);
+
+CREATE INDEX idx_supervisor_group_submissions_post
+ON supervisor_group_submissions(post_id);
+
+
+DROP TRIGGER IF EXISTS trg_supervisor_posts_updated_at
+ON supervisor_submission_posts;
+
+CREATE TRIGGER trg_supervisor_posts_updated_at
+BEFORE UPDATE ON supervisor_submission_posts
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at();
