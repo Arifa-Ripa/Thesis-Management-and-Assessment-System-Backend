@@ -316,3 +316,123 @@ SET academic_session_id = s.academic_session_id
 FROM students s
 WHERE s.user_id::TEXT = ts.student_user_id
   AND ts.academic_session_id IS NULL;
+
+
+
+---------------------------------------------
+
+ALTER TABLE thesis_enrollments
+ADD CONSTRAINT uq_enrollment_session
+UNIQUE (enrollment_id, thesis_session_id);
+
+
+CREATE TABLE thesis_groups (
+    group_id SERIAL PRIMARY KEY,
+
+    group_name VARCHAR(100) NOT NULL,
+
+    thesis_session_id INT NOT NULL,
+
+    leader_enrollment_id INT NOT NULL,
+
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_group_session
+    UNIQUE (group_id, thesis_session_id),
+
+    CONSTRAINT fk_group_session
+    FOREIGN KEY (thesis_session_id)
+    REFERENCES academic_sessions(session_id),
+
+    CONSTRAINT fk_group_leader
+    FOREIGN KEY (leader_enrollment_id, thesis_session_id)
+    REFERENCES thesis_enrollments(enrollment_id, thesis_session_id)
+    ON DELETE CASCADE
+);
+
+
+CREATE UNIQUE INDEX uq_group_name_per_session
+ON thesis_groups (LOWER(group_name), thesis_session_id);
+
+
+CREATE TABLE thesis_group_members (
+    member_id SERIAL PRIMARY KEY,
+
+    group_id INT NOT NULL,
+
+    enrollment_id INT NOT NULL,
+
+    thesis_session_id INT NOT NULL,
+
+    member_role VARCHAR(20) NOT NULL DEFAULT 'Member'
+        CHECK (member_role IN ('Group Leader', 'Member')),
+
+    joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_group_member
+    UNIQUE (group_id, enrollment_id),
+
+    CONSTRAINT fk_member_group
+    FOREIGN KEY (group_id, thesis_session_id)
+    REFERENCES thesis_groups(group_id, thesis_session_id)
+    ON DELETE CASCADE,
+
+    CONSTRAINT fk_member_enrollment
+    FOREIGN KEY (enrollment_id, thesis_session_id)
+    REFERENCES thesis_enrollments(enrollment_id, thesis_session_id)
+    ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_student_active_group
+ON thesis_group_members(enrollment_id);
+
+
+
+CREATE TABLE thesis_group_invitations (
+    invitation_id SERIAL PRIMARY KEY,
+
+    group_id INT NOT NULL,
+
+    thesis_session_id INT NOT NULL,
+
+    sender_enrollment_id INT NOT NULL,
+
+    invitee_enrollment_id INT NOT NULL,
+
+    invitation_status VARCHAR(20) NOT NULL DEFAULT 'Pending'
+        CHECK (invitation_status IN (
+            'Pending',
+            'Accepted',
+            'Rejected',
+            'Cancelled'
+        )),
+
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT chk_different_students
+    CHECK (sender_enrollment_id <> invitee_enrollment_id),
+
+    CONSTRAINT fk_invitation_group
+    FOREIGN KEY (group_id, thesis_session_id)
+    REFERENCES thesis_groups(group_id, thesis_session_id)
+    ON DELETE CASCADE,
+
+    CONSTRAINT fk_invitation_sender
+    FOREIGN KEY (sender_enrollment_id, thesis_session_id)
+    REFERENCES thesis_enrollments(enrollment_id, thesis_session_id)
+    ON DELETE CASCADE,
+
+    CONSTRAINT fk_invitation_invitee
+    FOREIGN KEY (invitee_enrollment_id, thesis_session_id)
+    REFERENCES thesis_enrollments(enrollment_id, thesis_session_id)
+    ON DELETE CASCADE
+);
+
+
+
+
+CREATE UNIQUE INDEX uq_pending_group_invitation
+ON thesis_group_invitations(group_id, invitee_enrollment_id)
+WHERE invitation_status = 'Pending';
