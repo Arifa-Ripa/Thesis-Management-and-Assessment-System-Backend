@@ -1,6 +1,9 @@
 const pool = require("../../db");
 
-//VALIDATE DATE
+// =========================================
+// VALIDATE DATE
+// =========================================
+
 const isValidDate = (date) => {
   if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return false;
@@ -14,8 +17,9 @@ const isValidDate = (date) => {
   );
 };
 
-
+// =========================================
 // HELPER: GET SUPERVISOR TEACHER ID
+// =========================================
 
 const getSupervisorTeacherId = async (userId) => {
   const result = await pool.query(
@@ -32,18 +36,19 @@ const getSupervisorTeacherId = async (userId) => {
     : null;
 };
 
-
+// =========================================
 // GET ASSIGNED ACADEMIC SESSIONS
 // GET /api/supervisor/sessions
+// =========================================
 
 const getSupervisorSessions = async (req, res) => {
   try {
     const userId = req.user.user_id;
-
     const teacherId = await getSupervisorTeacherId(userId);
 
     if (!teacherId) {
       return res.status(403).json({
+        success: false,
         message: "Supervisor account not found.",
       });
     }
@@ -59,40 +64,47 @@ const getSupervisorSessions = async (req, res) => {
       JOIN academic_sessions ac
           ON ac.session_id = ts.academic_session_id
 
-      WHERE (
-          ts.supervisor_teacher_id = $1
-          OR ts.co_supervisor_teacher_id = $1
-      )
-        AND ts.submission_type = 'proposal'
+      WHERE ts.submission_type = 'proposal'
         AND ts.review_status = 'Approved'
+        AND (
+            ts.supervisor_teacher_id = $1
+            OR ts.co_supervisor_teacher_id = $1
+        )
 
       ORDER BY ac.session_name DESC
       `,
       [teacherId]
     );
 
-    return res.status(200).json(result.rows);
+    return res.status(200).json({
+      success: true,
+      sessions: result.rows,
+    });
+
   } catch (error) {
     console.error("Get supervisor sessions error:", error);
 
     return res.status(500).json({
+      success: false,
       message: "Failed to load academic sessions.",
+      error: error.message,
     });
   }
 };
 
-
+// =========================================
 // GET ASSIGNED GROUPS
 // GET /api/supervisor/groups
+// =========================================
 
 const getAssignedGroups = async (req, res) => {
   try {
     const userId = req.user.user_id;
-
     const teacherId = await getSupervisorTeacherId(userId);
 
     if (!teacherId) {
       return res.status(403).json({
+        success: false,
         message: "Supervisor account not found.",
       });
     }
@@ -130,34 +142,15 @@ const getAssignedGroups = async (req, res) => {
       JOIN academic_sessions ac
           ON ac.session_id = tg.thesis_session_id
 
-      JOIN thesis_enrollments leader_te
-          ON leader_te.enrollment_id = tg.leader_enrollment_id
-          AND leader_te.thesis_session_id = tg.thesis_session_id
-
-      JOIN students leader_s
-          ON leader_s.student_id = leader_te.student_id
-
-      JOIN LATERAL (
-          SELECT
-              ts.thesis_title,
-              ts.supervisor_teacher_id,
-              ts.co_supervisor_teacher_id
-
-          FROM thesis_submissions ts
-
-          WHERE ts.student_user_id = leader_s.user_id::TEXT
-            AND ts.submission_type = 'proposal'
-            AND ts.academic_session_id = tg.thesis_session_id
-            AND ts.review_status = 'Approved'
-            AND (
-                ts.supervisor_teacher_id = $1
-                OR ts.co_supervisor_teacher_id = $1
-            )
-
-          ORDER BY tg.created_at DESC
-          LIMIT 1
-
-      ) proposal ON TRUE
+      JOIN thesis_submissions proposal
+          ON proposal.group_id = tg.group_id
+          AND proposal.submission_type = 'proposal'
+          AND proposal.academic_session_id = tg.thesis_session_id
+          AND proposal.review_status = 'Approved'
+          AND (
+              proposal.supervisor_teacher_id = $1
+              OR proposal.co_supervisor_teacher_id = $1
+          )
 
       JOIN thesis_group_members tgm
           ON tgm.group_id = tg.group_id
@@ -177,7 +170,6 @@ const getAssignedGroups = async (req, res) => {
           tg.group_id,
           tg.group_name,
           tg.thesis_session_id,
-          tg.created_at,
           ac.session_name,
           proposal.thesis_title,
           proposal.supervisor_teacher_id,
@@ -190,27 +182,31 @@ const getAssignedGroups = async (req, res) => {
       [teacherId]
     );
 
-    return res.status(200).json(result.rows);
+    return res.status(200).json({
+      success: true,
+      groups: result.rows,
+    });
+
   } catch (error) {
     console.error("Get assigned groups error:", error);
 
     return res.status(500).json({
+      success: false,
       message: "Failed to load assigned groups.",
       error: error.message,
     });
   }
 };
 
-
+// =========================================
 // GET SUBMISSION POSTS
 // GET /api/supervisor/posts
+// =========================================
 
 const getSubmissionPosts = async (req, res) => {
   try {
     const userId = req.user.user_id;
-
-    const supervisorTeacherId =
-      await getSupervisorTeacherId(userId);
+    const supervisorTeacherId = await getSupervisorTeacherId(userId);
 
     if (!supervisorTeacherId) {
       return res.status(403).json({
@@ -237,8 +233,7 @@ const getSubmissionPosts = async (req, res) => {
               ELSE 'Multiple Sessions'
           END AS session,
 
-          COUNT(DISTINCT tg.group_id)::INTEGER
-              AS total_groups,
+          COUNT(DISTINCT tg.group_id)::INTEGER AS total_groups,
 
           COUNT(DISTINCT tg.group_id)
               FILTER (
@@ -286,7 +281,6 @@ const getSubmissionPosts = async (req, res) => {
                   )
                   ORDER BY tg.group_name
               ) FILTER (WHERE tg.group_id IS NOT NULL),
-
               '[]'::json
           ) AS submissions
 
@@ -302,15 +296,8 @@ const getSubmissionPosts = async (req, res) => {
       LEFT JOIN academic_sessions ac
           ON ac.session_id = spg.thesis_session_id
 
-      LEFT JOIN thesis_enrollments leader_te
-          ON leader_te.enrollment_id = tg.leader_enrollment_id
-          AND leader_te.thesis_session_id = tg.thesis_session_id
-
-      LEFT JOIN students leader_s
-          ON leader_s.student_id = leader_te.student_id
-
       LEFT JOIN thesis_submissions proposal
-          ON proposal.student_user_id = leader_s.user_id::TEXT
+          ON proposal.group_id = tg.group_id
           AND proposal.submission_type = 'proposal'
           AND proposal.academic_session_id = tg.thesis_session_id
           AND proposal.review_status = 'Approved'
@@ -334,6 +321,7 @@ const getSubmissionPosts = async (req, res) => {
     );
 
     return res.status(200).json(result.rows);
+
   } catch (error) {
     console.error("Get submission posts error:", error);
 
@@ -344,13 +332,13 @@ const getSubmissionPosts = async (req, res) => {
   }
 };
 
-
+// =========================================
 // CREATE SUBMISSION POST
 // POST /api/supervisor/posts
+// =========================================
 
 const createSubmissionPost = async (req, res) => {
-  let client;
-  let transactionStarted = false;
+  const client = await pool.connect();
 
   try {
     const userId = req.user.user_id;
@@ -366,15 +354,38 @@ const createSubmissionPost = async (req, res) => {
     if (
       typeof title !== "string" ||
       !title.trim() ||
-      title.trim().length > 200 ||
-      !isValidDate(deadline) ||
-      typeof session !== "string" ||
-      !session.trim() ||
-      !Array.isArray(groupIds) ||
-      groupIds.length === 0
+      title.trim().length > 200
     ) {
       return res.status(400).json({
-        message: "Please provide a valid title, deadline, session, and at least one group.",
+        message: "Post title is required and must not exceed 200 characters.",
+      });
+    }
+
+    if (!isValidDate(deadline)) {
+      return res.status(400).json({
+        message: "Please provide a valid deadline.",
+      });
+    }
+
+    if (typeof session !== "string" || !session.trim()) {
+      return res.status(400).json({
+        message: "Please select an academic session.",
+      });
+    }
+
+    if (
+      instructions !== undefined &&
+      instructions !== null &&
+      typeof instructions !== "string"
+    ) {
+      return res.status(400).json({
+        message: "Instructions must be text.",
+      });
+    }
+
+    if (!Array.isArray(groupIds) || groupIds.length === 0) {
+      return res.status(400).json({
+        message: "Please select at least one group.",
       });
     }
 
@@ -386,41 +397,32 @@ const createSubmissionPost = async (req, res) => {
       ),
     ];
 
-    if (selectedGroupIds.length !== groupIds.length) {
+    if (
+      selectedGroupIds.length === 0 ||
+      selectedGroupIds.length !== groupIds.length
+    ) {
       return res.status(400).json({
         message: "Invalid group selection.",
       });
     }
 
-    client = await pool.connect();
+    const supervisorTeacherId =
+      await getSupervisorTeacherId(userId);
 
-    await client.query("BEGIN");
-    transactionStarted = true;
-
-    const teacherResult = await client.query(
-      `
-      SELECT teacher_id
-      FROM teachers
-      WHERE user_id = $1
-      `,
-      [userId]
-    );
-
-    if (teacherResult.rows.length === 0) {
-      await client.query("ROLLBACK");
-      transactionStarted = false;
-
+    if (!supervisorTeacherId) {
       return res.status(403).json({
         message: "Supervisor account not found.",
       });
     }
 
-    const supervisorTeacherId =
-      teacherResult.rows[0].teacher_id;
+    await client.query("BEGIN");
+
+    // Verify that every selected group belongs to this supervisor
+    // in the selected academic session.
 
     const groupResult = await client.query(
       `
-      SELECT DISTINCT
+      SELECT
           tg.group_id,
           tg.thesis_session_id
 
@@ -429,15 +431,8 @@ const createSubmissionPost = async (req, res) => {
       JOIN academic_sessions ac
           ON ac.session_id = tg.thesis_session_id
 
-      JOIN thesis_enrollments leader_te
-          ON leader_te.enrollment_id = tg.leader_enrollment_id
-          AND leader_te.thesis_session_id = tg.thesis_session_id
-
-      JOIN students leader_s
-          ON leader_s.student_id = leader_te.student_id
-
       JOIN thesis_submissions ts
-          ON ts.student_user_id = leader_s.user_id::TEXT
+          ON ts.group_id = tg.group_id
           AND ts.submission_type = 'proposal'
           AND ts.academic_session_id = tg.thesis_session_id
           AND ts.review_status = 'Approved'
@@ -458,12 +453,13 @@ const createSubmissionPost = async (req, res) => {
 
     if (groupResult.rows.length !== selectedGroupIds.length) {
       await client.query("ROLLBACK");
-      transactionStarted = false;
 
       return res.status(400).json({
-        message: "Some selected groups are invalid or are not assigned to you for this session.",
+        message: "Some selected groups are not assigned to you in this academic session.",
       });
     }
+
+    // Create the submission post.
 
     const postResult = await client.query(
       `
@@ -471,11 +467,10 @@ const createSubmissionPost = async (req, res) => {
           supervisor_teacher_id,
           title,
           instructions,
-          deadline
+          deadline,
+          status
       )
-
-      VALUES ($1, $2, $3, $4)
-
+      VALUES ($1, $2, $3, $4, 'Open')
       RETURNING *
       `,
       [
@@ -490,6 +485,8 @@ const createSubmissionPost = async (req, res) => {
 
     const post = postResult.rows[0];
 
+    // Assign the selected groups to the post.
+
     for (const group of groupResult.rows) {
       await client.query(
         `
@@ -498,7 +495,6 @@ const createSubmissionPost = async (req, res) => {
             group_id,
             thesis_session_id
         )
-
         VALUES ($1, $2, $3)
         `,
         [
@@ -510,51 +506,43 @@ const createSubmissionPost = async (req, res) => {
     }
 
     await client.query("COMMIT");
-    transactionStarted = false;
 
     return res.status(201).json({
+      success: true,
       message: "Submission post created successfully.",
       post,
     });
+
   } catch (error) {
-    if (client && transactionStarted) {
-      await client.query("ROLLBACK");
-    }
+    await client.query("ROLLBACK");
 
     console.error("Create submission post error:", error);
 
     return res.status(500).json({
+      success: false,
       message: "Failed to create submission post.",
       error: error.message,
     });
+
   } finally {
-    if (client) {
-      client.release();
-    }
+    client.release();
   }
 };
 
-
+// =========================================
 // UPDATE SUBMISSION POST
 // PUT /api/supervisor/posts/:postId
+// =========================================
 
 const updateSubmissionPost = async (req, res) => {
   try {
     const userId = req.user.user_id;
     const { postId } = req.params;
 
-    const {
-      title,
-      instructions,
-      deadline,
-    } = req.body;
-
+    const { title, instructions, deadline } = req.body;
     const numericPostId = Number(postId);
 
-    if (
-      !Number.isInteger(numericPostId) ||
-      numericPostId <= 0
-    ) {
+    if (!Number.isInteger(numericPostId) || numericPostId <= 0) {
       return res.status(400).json({
         message: "Invalid submission post ID.",
       });
@@ -608,14 +596,7 @@ const updateSubmissionPost = async (req, res) => {
       WHERE post_id = $4
         AND supervisor_teacher_id = $5
 
-      RETURNING
-          post_id,
-          title,
-          instructions,
-          deadline,
-          status,
-          created_at,
-          updated_at
+      RETURNING *
       `,
       [
         title.trim(),
@@ -638,6 +619,7 @@ const updateSubmissionPost = async (req, res) => {
       message: "Submission post updated successfully.",
       post: result.rows[0],
     });
+
   } catch (error) {
     console.error("Update submission post error:", error);
 
@@ -648,9 +630,10 @@ const updateSubmissionPost = async (req, res) => {
   }
 };
 
-
+// =========================================
 // DELETE SUBMISSION POST
 // DELETE /api/supervisor/posts/:postId
+// =========================================
 
 const deleteSubmissionPost = async (req, res) => {
   try {
@@ -659,10 +642,7 @@ const deleteSubmissionPost = async (req, res) => {
 
     const numericPostId = Number(postId);
 
-    if (
-      !Number.isInteger(numericPostId) ||
-      numericPostId <= 0
-    ) {
+    if (!Number.isInteger(numericPostId) || numericPostId <= 0) {
       return res.status(400).json({
         message: "Invalid submission post ID.",
       });
@@ -686,10 +666,7 @@ const deleteSubmissionPost = async (req, res) => {
 
       RETURNING post_id
       `,
-      [
-        numericPostId,
-        supervisorTeacherId,
-      ]
+      [numericPostId, supervisorTeacherId]
     );
 
     if (result.rows.length === 0) {
@@ -702,6 +679,7 @@ const deleteSubmissionPost = async (req, res) => {
       message: "Submission post deleted successfully.",
       postId: result.rows[0].post_id,
     });
+
   } catch (error) {
     console.error("Delete submission post error:", error);
 
@@ -712,9 +690,11 @@ const deleteSubmissionPost = async (req, res) => {
   }
 };
 
-
+// =========================================
 // TOGGLE SUBMISSION POST STATUS
 // PATCH /api/supervisor/posts/:postId/status
+// =========================================
+
 const toggleSubmissionPostStatus = async (req, res) => {
   try {
     const userId = req.user.user_id;
@@ -729,10 +709,7 @@ const toggleSubmissionPostStatus = async (req, res) => {
 
     const numericPostId = Number(postId);
 
-    if (
-      !Number.isInteger(numericPostId) ||
-      numericPostId <= 0
-    ) {
+    if (!Number.isInteger(numericPostId) || numericPostId <= 0) {
       return res.status(400).json({
         message: "Invalid submission post ID.",
       });
@@ -760,11 +737,7 @@ const toggleSubmissionPostStatus = async (req, res) => {
 
       RETURNING *
       `,
-      [
-        status,
-        numericPostId,
-        supervisorTeacherId,
-      ]
+      [status, numericPostId, supervisorTeacherId]
     );
 
     if (result.rows.length === 0) {
@@ -777,6 +750,7 @@ const toggleSubmissionPostStatus = async (req, res) => {
       message: `Submission post ${status.toLowerCase()} successfully.`,
       post: result.rows[0],
     });
+
   } catch (error) {
     console.error("Toggle submission post status error:", error);
 
@@ -787,8 +761,10 @@ const toggleSubmissionPostStatus = async (req, res) => {
   }
 };
 
-
+// =========================================
 // EXPORT CONTROLLERS
+// =========================================
+
 module.exports = {
   getSupervisorSessions,
   getAssignedGroups,

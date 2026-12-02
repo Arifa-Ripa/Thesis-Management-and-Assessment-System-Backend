@@ -570,3 +570,81 @@ CREATE TRIGGER trg_supervisor_posts_updated_at
 BEFORE UPDATE ON supervisor_submission_posts
 FOR EACH ROW
 EXECUTE FUNCTION update_updated_at();
+
+
+-----------------------------
+ALTER TABLE thesis_submissions
+ADD COLUMN IF NOT EXISTS group_id INTEGER
+REFERENCES thesis_groups(group_id)
+ON DELETE SET NULL;
+
+
+UPDATE thesis_submissions ts
+SET group_id = tgm.group_id
+FROM students s
+INNER JOIN thesis_enrollments te
+    ON te.student_id = s.student_id
+INNER JOIN thesis_group_members tgm
+    ON tgm.enrollment_id = te.enrollment_id
+    AND tgm.thesis_session_id = te.thesis_session_id
+WHERE ts.student_user_id = s.user_id::TEXT
+  AND ts.academic_session_id = te.thesis_session_id
+  AND ts.submission_type = 'proposal';
+
+
+CREATE UNIQUE INDEX uq_one_proposal_per_group
+ON thesis_submissions (group_id)
+WHERE submission_type = 'proposal'
+  AND group_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_one_final_per_group
+ON thesis_submissions (group_id)
+WHERE submission_type = 'final'
+  AND group_id IS NOT NULL;
+
+
+
+CREATE TABLE IF NOT EXISTS examiner_assignments (
+    assignment_id SERIAL PRIMARY KEY,
+
+    group_id INTEGER NOT NULL UNIQUE
+        REFERENCES thesis_groups(group_id)
+        ON DELETE CASCADE,
+
+    required_examiners INTEGER NOT NULL DEFAULT 2
+        CHECK (required_examiners BETWEEN 1 AND 4),
+
+    assignment_status VARCHAR(20) NOT NULL DEFAULT 'Draft'
+        CHECK (assignment_status IN ('Draft', 'Finalized')),
+
+    assigned_by INTEGER
+        REFERENCES user_accounts(user_id)
+        ON DELETE SET NULL,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finalized_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS examiner_assignment_members (
+    assignment_id INTEGER NOT NULL
+        REFERENCES examiner_assignments(assignment_id)
+        ON DELETE CASCADE,
+
+    teacher_id INTEGER NOT NULL
+        REFERENCES teachers(teacher_id)
+        ON DELETE RESTRICT,
+
+    slot_number INTEGER NOT NULL
+        CHECK (slot_number BETWEEN 1 AND 4),
+
+    PRIMARY KEY (assignment_id, slot_number),
+
+    UNIQUE (assignment_id, teacher_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_examiner_assignment_status
+ON examiner_assignments(assignment_status);
+
+CREATE INDEX IF NOT EXISTS idx_examiner_assignment_teacher
+ON examiner_assignment_members(teacher_id);

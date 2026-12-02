@@ -1,11 +1,12 @@
 
 const pool = require("../../db");
 
+
 const getMyThesisGroups = async (req, res) => {
   try {
     const userId = req.user.user_id;
 
-    //Find logged-in teacher
+    // Find logged-in teacher
     const teacherResult = await pool.query(
       `
       SELECT teacher_id
@@ -23,7 +24,7 @@ const getMyThesisGroups = async (req, res) => {
 
     const teacherId = teacherResult.rows[0].teacher_id;
 
-    //Fetch groups assigned to this supervisor
+    // Fetch groups assigned to this supervisor or co-supervisor
     const result = await pool.query(
       `
       SELECT
@@ -58,33 +59,15 @@ const getMyThesisGroups = async (req, res) => {
       JOIN academic_sessions ac
           ON ac.session_id = tg.thesis_session_id
 
-      JOIN thesis_enrollments leader_te
-          ON leader_te.enrollment_id = tg.leader_enrollment_id
-          AND leader_te.thesis_session_id = tg.thesis_session_id
-
-      JOIN students leader_s
-          ON leader_s.student_id = leader_te.student_id
-
-      JOIN LATERAL (
-          SELECT
-              ts.thesis_title,
-              ts.supervisor_teacher_id,
-              ts.co_supervisor_teacher_id
-
-          FROM thesis_submissions ts
-
-          WHERE ts.student_user_id = leader_s.user_id::TEXT
-            AND ts.submission_type = 'proposal'
-            AND ts.academic_session_id = tg.thesis_session_id
-            AND ts.review_status = 'Approved'
-            AND (
-                ts.supervisor_teacher_id = $1
-                OR ts.co_supervisor_teacher_id = $1
-            )
-
-          LIMIT 1
-
-      ) proposal ON TRUE
+      JOIN thesis_submissions proposal
+          ON proposal.group_id = tg.group_id
+          AND proposal.submission_type = 'proposal'
+          AND proposal.academic_session_id = tg.thesis_session_id
+          AND proposal.review_status = 'Approved'
+          AND (
+              proposal.supervisor_teacher_id = $1
+              OR proposal.co_supervisor_teacher_id = $1
+          )
 
       JOIN thesis_group_members tgm
           ON tgm.group_id = tg.group_id
@@ -135,3 +118,6 @@ const getMyThesisGroups = async (req, res) => {
 module.exports = {
   getMyThesisGroups,
 };
+
+
+

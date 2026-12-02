@@ -1,0 +1,128 @@
+
+const pool = require("../../db");
+
+const getMyExaminerAssignments = async (req, res) => {
+    try {
+        const userId =
+            req.user?.user_id ??
+            req.user?.userId ??
+            req.user?.id;
+
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication required.",
+            });
+        }
+
+        const result = await pool.query(
+            `
+            SELECT
+                ea.assignment_id,
+                ea.assignment_status,
+                ea.finalized_at,
+
+                tg.group_id,
+                tg.group_name,
+
+                ts.thesis_title,
+                ts.research_area,
+                ts.document_link AS final_document,
+                ts.team_members,
+                ts.submitted_at,
+
+                a.session_name,
+
+                sup_user.full_name AS supervisor,
+                cosup_user.full_name AS co_supervisor,
+
+                (
+                    SELECT jsonb_agg(
+                        jsonb_build_object(
+                            'teacherId', all_eam.teacher_id,
+                            'name', all_user.full_name
+                        )
+                        ORDER BY all_eam.slot_number
+                    )
+                    FROM examiner_assignment_members all_eam
+                    JOIN teachers all_teacher
+                        ON all_teacher.teacher_id = all_eam.teacher_id
+                    JOIN user_accounts all_user
+                        ON all_user.user_id = all_teacher.user_id
+                    WHERE all_eam.assignment_id = ea.assignment_id
+                ) AS examiners
+
+            FROM examiner_assignments ea
+
+            INNER JOIN examiner_assignment_members my_eam
+                ON my_eam.assignment_id = ea.assignment_id
+
+            INNER JOIN teachers my_teacher
+                ON my_teacher.teacher_id = my_eam.teacher_id
+                AND my_teacher.user_id = $1
+
+            INNER JOIN thesis_groups tg
+                ON tg.group_id = ea.group_id
+
+            INNER JOIN thesis_submissions ts
+                ON ts.group_id = tg.group_id
+                AND ts.submission_type = 'final'
+
+            LEFT JOIN academic_sessions a
+                ON a.session_id = tg.thesis_session_id
+
+            LEFT JOIN teachers sup_teacher
+                ON sup_teacher.teacher_id = ts.supervisor_teacher_id
+
+            LEFT JOIN user_accounts sup_user
+                ON sup_user.user_id = sup_teacher.user_id
+
+            LEFT JOIN teachers cosup_teacher
+                ON cosup_teacher.teacher_id = ts.co_supervisor_teacher_id
+
+            LEFT JOIN user_accounts cosup_user
+                ON cosup_user.user_id = cosup_teacher.user_id
+
+            WHERE ea.assignment_status = 'Finalized'
+
+            ORDER BY ea.finalized_at DESC, tg.group_id ASC
+            `,
+            [userId]
+        );
+
+        const assignments = result.rows.map((row) => ({
+            assignmentId: row.assignment_id,
+            groupId: row.group_id,
+            groupName: row.group_name,
+            title: row.thesis_title,
+            researchArea: row.research_area,
+            finalDocument: row.final_document,
+            members: Array.isArray(row.team_members)
+                ? row.team_members
+                : [],
+            session: row.session_name,
+            supervisor: row.supervisor || "",
+            coSupervisor: row.co_supervisor || "",
+            examiners: row.examiners || [],
+            finalizedAt: row.finalized_at,
+            submittedAt: row.submitted_at,
+        }));
+
+        return res.status(200).json({
+            success: true,
+            assignments,
+        });
+
+    } catch (error) {
+        console.error("Get teacher examiner assignments error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Failed to load examiner assignments.",
+        });
+    }
+};
+
+module.exports = {
+    getMyExaminerAssignments,
+};

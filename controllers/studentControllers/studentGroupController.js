@@ -210,11 +210,10 @@ async function getPreviousGroupHistory(
     INNER JOIN user_accounts leader_ua
         ON leader_ua.user_id = leader_s.user_id
 
-    -- GROUP LEADER'S PROPOSAL
-    LEFT JOIN thesis_submissions ts
-        ON ts.student_user_id = leader_s.user_id::text
-        AND ts.academic_session_id = tg.thesis_session_id
-        AND ts.submission_type = 'proposal'
+    -- GROUP'S SHARED PROPOSAL
+LEFT JOIN thesis_submissions ts
+    ON ts.group_id = tg.group_id
+    AND ts.submission_type = 'proposal'
 
     -- ASSIGNED SUPERVISOR
     LEFT JOIN teachers supervisor_t
@@ -355,11 +354,10 @@ async function getMyGroup(req, res) {
       INNER JOIN user_accounts leader_ua
           ON leader_ua.user_id = leader_s.user_id
 
-      -- GROUP LEADER'S PROPOSAL
-      LEFT JOIN thesis_submissions ts
-          ON ts.student_user_id = leader_s.user_id::text
-          AND ts.academic_session_id = tg.thesis_session_id
-          AND ts.submission_type = 'proposal'
+      -- GROUP'S SHARED PROPOSAL
+LEFT JOIN thesis_submissions ts
+    ON ts.group_id = tg.group_id
+    AND ts.submission_type = 'proposal'
 
       -- ASSIGNED SUPERVISOR
       LEFT JOIN teachers supervisor_t
