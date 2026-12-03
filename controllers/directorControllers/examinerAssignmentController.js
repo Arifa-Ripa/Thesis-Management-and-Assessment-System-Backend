@@ -458,18 +458,28 @@ const finalizeExaminerAssignments = async (req, res) => {
 
     try {
         const directorId = getDirectorId(req);
+        const { sessionId } = req.body;
 
         if (!directorId) {
             return res.status(401).json({
+                success: false,
                 message: "Director authentication is required.",
+            });
+        }
+
+        if (!sessionId || !Number.isInteger(Number(sessionId))) {
+            return res.status(400).json({
+                success: false,
+                message: "A valid academic session ID is required.",
             });
         }
 
         await client.query("BEGIN");
 
-        // Find every group that has submitted a final report.
-        const groupsResult = await client.query(`
-            SELECT
+        // Find groups with final submissions in this session.
+        const groupsResult = await client.query(
+            `
+            SELECT 
                 tg.group_id,
 
                 COALESCE(
@@ -492,15 +502,22 @@ const finalizeExaminerAssignments = async (req, res) => {
                 ON ts.group_id = tg.group_id
                 AND ts.submission_type = 'final'
 
+            JOIN academic_sessions a
+                ON a.session_id = ts.academic_session_id
+
             ${APPROVED_PROPOSAL_JOIN}
 
             LEFT JOIN examiner_assignments ea
                 ON ea.group_id = tg.group_id
 
+            WHERE a.session_id = $1
+
             ORDER BY tg.group_id
 
             FOR UPDATE OF tg
-        `);
+            `,
+            [Number(sessionId)]
+        );
 
         const groups = groupsResult.rows;
 
@@ -508,44 +525,50 @@ const finalizeExaminerAssignments = async (req, res) => {
             await client.query("ROLLBACK");
 
             return res.status(400).json({
-                message: "There are no groups with submitted final reports.",
+                success: false,
+                message: "No final submissions found in this academic session.",
             });
         }
 
-        // Every group must have a saved draft.
-        const missingAssignments = groups.filter(
-            (group) => !group.assignment_id
+        // Previously finalized groups must remain unchanged.
+        const pendingGroups = groups.filter(
+            (group) => group.assignment_status !== "Finalized"
         );
 
-        if (missingAssignments.length > 0) {
-            await client.query("ROLLBACK");
-
-            return res.status(400).json({
-                message: `${missingAssignments.length} group(s) do not have examiner assignments.`,
-            });
-        }
-
-        // Do not silently finalize an already-finalized assignment again.
-        const alreadyFinalized = groups.filter(
-            (group) => group.assignment_status === "Finalized"
-        );
-
-        if (alreadyFinalized.length > 0) {
+        if (pendingGroups.length === 0) {
             await client.query("ROLLBACK");
 
             return res.status(409).json({
-                message: "Some examiner assignments have already been finalized.",
+                success: false,
+                message: "All examiner assignments in this session are already finalized.",
             });
         }
 
-        // Check every group's saved examiner count.
-        for (const group of groups) {
+        // Every pending group must have a saved assignment.
+        for (const group of pendingGroups) {
+
+            if (!group.assignment_id) {
+                await client.query("ROLLBACK");
+
+                return res.status(400).json({
+                    success: false,
+                    message: `Group ${group.group_id} does not have an examiner assignment.`,
+                });
+            }
+
+            if (group.assignment_status !== "Draft") {
+                await client.query("ROLLBACK");
+
+                return res.status(400).json({
+                    success: false,
+                    message: `Group ${group.group_id} does not have a valid draft assignment.`,
+                });
+            }
+
             const membersResult = await client.query(
                 `
                 SELECT teacher_id
-
                 FROM examiner_assignment_members
-
                 WHERE assignment_id = $1
                 ORDER BY slot_number
                 `,
@@ -563,6 +586,7 @@ const finalizeExaminerAssignments = async (req, res) => {
                 await client.query("ROLLBACK");
 
                 return res.status(400).json({
+                    success: false,
                     message: `Group ${group.group_id} does not have the required number of examiners.`,
                 });
             }
@@ -571,6 +595,17 @@ const finalizeExaminerAssignments = async (req, res) => {
                 (member) => String(member.teacher_id)
             );
 
+            // Check duplicate examiners.
+            if (new Set(examinerIds).size !== examinerIds.length) {
+                await client.query("ROLLBACK");
+
+                return res.status(400).json({
+                    success: false,
+                    message: `Group ${group.group_id} has duplicate examiners.`,
+                });
+            }
+
+            // Supervisors cannot examine their own group's thesis.
             const excludedIds = [
                 group.supervisor_teacher_id,
                 group.co_supervisor_teacher_id,
@@ -578,43 +613,48 @@ const finalizeExaminerAssignments = async (req, res) => {
                 .filter(Boolean)
                 .map(String);
 
-            if (examinerIds.some((id) => excludedIds.includes(id))) {
+            if (
+                examinerIds.some((id) => excludedIds.includes(id))
+            ) {
                 await client.query("ROLLBACK");
 
                 return res.status(400).json({
+                    success: false,
                     message: `Group ${group.group_id} has a supervisor assigned as an examiner.`,
                 });
             }
 
-            // Recheck that examiners are still active teachers.
+            // Recheck active teachers.
             const activeTeachersResult = await client.query(
                 `
                 SELECT t.teacher_id
-
                 FROM teachers t
-
                 JOIN user_accounts u
                     ON u.user_id = t.user_id
-
                 WHERE
-    t.teacher_id = ANY($1::integer[])
-    AND u.account_type = 'teacher'
-    AND u.is_active = TRUE
+                    t.teacher_id = ANY($1::integer[])
+                    AND u.account_type = 'teacher'
+                    AND u.is_active = TRUE
                 `,
                 [examinerIds]
             );
 
-            if (activeTeachersResult.rowCount !== examinerIds.length) {
+            if (activeTeachersResult.rowCount !== required) {
                 await client.query("ROLLBACK");
 
                 return res.status(400).json({
+                    success: false,
                     message: `Group ${group.group_id} contains an invalid or inactive examiner.`,
                 });
             }
         }
 
-        // Finalize every assignment in the same transaction.
-        await client.query(
+        // Finalize only pending assignments in this session.
+        const assignmentIds = pendingGroups.map(
+            (group) => group.assignment_id
+        );
+
+        const updateResult = await client.query(
             `
             UPDATE examiner_assignments
             SET
@@ -622,18 +662,30 @@ const finalizeExaminerAssignments = async (req, res) => {
                 assigned_by = $1,
                 finalized_at = NOW(),
                 updated_at = NOW()
-
-            WHERE assignment_status = 'Draft'
+            WHERE
+                assignment_id = ANY($2::integer[])
+                AND assignment_status = 'Draft'
+            RETURNING assignment_id
             `,
-            [directorId]
+            [directorId, assignmentIds]
         );
+
+        if (updateResult.rowCount !== pendingGroups.length) {
+            await client.query("ROLLBACK");
+
+            return res.status(409).json({
+                success: false,
+                message: "Some assignments changed during finalization. Please reload and try again.",
+            });
+        }
 
         await client.query("COMMIT");
 
         return res.json({
             success: true,
-            message: "All examiner assignments have been finalized successfully.",
-            finalizedGroups: groups.length,
+            message: `Examiner assignments for ${pendingGroups.length} group(s) finalized successfully.`,
+            sessionId: Number(sessionId),
+            finalizedGroups: pendingGroups.length,
         });
 
     } catch (error) {
@@ -642,6 +694,7 @@ const finalizeExaminerAssignments = async (req, res) => {
         console.error("Finalize examiner assignments error:", error);
 
         return res.status(500).json({
+            success: false,
             message: "Unable to finalize examiner assignments.",
         });
 
