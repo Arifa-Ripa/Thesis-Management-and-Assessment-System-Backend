@@ -28,7 +28,6 @@ const supervisorProfileRoutes = require("./routes/supervisorRoutes/supervisorPro
 const createPostRoutes = require("./routes/supervisorRoutes/createPostRoutes");
 const groupsRoutes = require("./routes/supervisorRoutes/groupsRoutes");
 const committeeDetailRoutes = require("./routes/supervisorRoutes/committeeRoutes");
-const teacherExaminerAssignmentRoutes = require("./routes/supervisorRoutes/examinerAssignmentRoutes");
 const evaluationRoutes = require("./routes/supervisorRoutes/evaluationRoutes");
 
 
@@ -80,10 +79,7 @@ app.use("/api/supervisor", groupsRoutes);
 app.use("/api/teacher/committee", committeeDetailRoutes);
 
 
-app.use(
-  "/api/supervisor/examiner-assignments",
-  teacherExaminerAssignmentRoutes
-);
+
 
 app.use("/api/supervisor/evaluations", evaluationRoutes);
 

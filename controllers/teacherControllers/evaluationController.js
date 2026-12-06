@@ -1,4 +1,3 @@
-
 const pool = require("../../db");
 
 const VALID_TYPES = ["supervisor", "presentation", "final_report"];
@@ -24,9 +23,6 @@ function getTeacherIdQuery() {
 // ======================================================
 // DATABASE SETUP
 // ======================================================
-
-// Creates the settings table and removes the old fixed
-// maximum-marks constraint, if it exists.
 
 let databaseSetupPromise = null;
 
@@ -82,14 +78,43 @@ async function ensureEvaluationDatabase() {
 }
 
 // ======================================================
+// APPROVED PROPOSAL JOIN
+// ======================================================
+
+// Gets the latest approved proposal's supervisor and
+// co-supervisor when those IDs are not available in the
+// final submission.
+
+const APPROVED_PROPOSAL_JOIN = `
+  LEFT JOIN LATERAL (
+    SELECT
+      p.supervisor_teacher_id,
+      p.co_supervisor_teacher_id
+
+    FROM thesis_submissions p
+
+    WHERE p.group_id = tg.group_id
+      AND p.submission_type = 'proposal'
+      AND p.review_status = 'Approved'
+      AND p.decided_at IS NOT NULL
+
+    ORDER BY p.decided_at DESC
+    LIMIT 1
+  ) approved_proposal ON TRUE
+`;
+
+// ======================================================
 // ELIGIBLE STUDENT QUERY
 // ======================================================
 
 // supervisor:
 //   Assigned supervisor or co-supervisor.
 //
-// presentation / final_report:
-//   Assigned examiner with a finalized assignment.
+// presentation:
+//   Every teacher can evaluate every student.
+//
+// final_report:
+//   Only assigned examiners with finalized assignments.
 //
 // All three evaluations use the final submitted report.
 
@@ -130,6 +155,8 @@ function getEligibleStudentsQuery() {
       AND ts.academic_session_id = tgm.thesis_session_id
       AND LOWER(ts.submission_type) = 'final'
 
+    ${APPROVED_PROPOSAL_JOIN}
+
     WHERE
       tgm.thesis_session_id = $2
 
@@ -138,19 +165,37 @@ function getEligibleStudentsQuery() {
       AND LOWER(COALESCE(te.status, '')) <> 'withdrawn'
 
       AND (
+        -- Supervisor evaluation
         (
           $3 = 'supervisor'
 
           AND (
-            ts.supervisor_teacher_id = $1
-            OR ts.co_supervisor_teacher_id = $1
+            COALESCE(
+              ts.supervisor_teacher_id,
+              approved_proposal.supervisor_teacher_id
+            ) = $1
+
+            OR
+
+            COALESCE(
+              ts.co_supervisor_teacher_id,
+              approved_proposal.co_supervisor_teacher_id
+            ) = $1
           )
         )
 
         OR
 
+        -- Presentation evaluation: every teacher
         (
-          $3 IN ('presentation', 'final_report')
+          $3 = 'presentation'
+        )
+
+        OR
+
+        -- Final report evaluation: assigned examiners only
+        (
+          $3 = 'final_report'
 
           AND EXISTS (
             SELECT 1
@@ -221,42 +266,62 @@ const getEvaluationSessions = async (req, res) => {
           AND ts.academic_session_id = tgm.thesis_session_id
           AND LOWER(ts.submission_type) = 'final'
 
+        ${APPROVED_PROPOSAL_JOIN}
+
         INNER JOIN academic_sessions a
           ON a.session_id = tgm.thesis_session_id
 
         WHERE
-          (
-            (
-              $1 = 'supervisor'
+  (
+    -- Supervisor evaluation
+    (
+      $1 = 'supervisor'
 
-              AND (
-                ts.supervisor_teacher_id = $2
-                OR ts.co_supervisor_teacher_id = $2
-              )
-            )
+      AND (
+        COALESCE(
+          ts.supervisor_teacher_id,
+          approved_proposal.supervisor_teacher_id
+        ) = $2
 
-            OR
+        OR
 
-            (
-              $1 IN ('presentation', 'final_report')
+        COALESCE(
+          ts.co_supervisor_teacher_id,
+          approved_proposal.co_supervisor_teacher_id
+        ) = $2
+      )
+    )
 
-              AND EXISTS (
-                SELECT 1
+    OR
 
-                FROM examiner_assignments ea
+    -- Presentation evaluation: every teacher
+    (
+      $1 = 'presentation'
+    )
 
-                INNER JOIN examiner_assignment_members eam
-                  ON eam.assignment_id = ea.assignment_id
+    OR
 
-                WHERE
-                  ea.group_id = tg.group_id
-                  AND eam.teacher_id = $2
-                  AND LOWER(COALESCE(ea.assignment_status, '')) = 'finalized'
-              )
-            )
-          )
+    -- Final report evaluation: assigned examiners only
+    (
+      $1 = 'final_report'
 
-        ORDER BY a.session_name DESC
+      AND EXISTS (
+        SELECT 1
+
+        FROM examiner_assignments ea
+
+        INNER JOIN examiner_assignment_members eam
+          ON eam.assignment_id = ea.assignment_id
+
+        WHERE
+          ea.group_id = tg.group_id
+          AND eam.teacher_id = $2
+          AND LOWER(COALESCE(ea.assignment_status, '')) = 'finalized'
+      )
+    )
+  )
+
+ORDER BY a.session_name DESC
       `,
       [type, teacherId]
     );
