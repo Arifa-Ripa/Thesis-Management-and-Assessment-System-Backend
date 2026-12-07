@@ -648,3 +648,102 @@ ON examiner_assignments(assignment_status);
 
 CREATE INDEX IF NOT EXISTS idx_examiner_assignment_teacher
 ON examiner_assignment_members(teacher_id);
+
+
+
+
+
+
+
+
+
+
+------------------------------------------------------------
+
+
+-- ==========================================
+-- 1. SUPERVISOR MEETINGS
+-- ==========================================
+
+CREATE TABLE supervisor_meetings (
+    meeting_id SERIAL PRIMARY KEY,
+
+    created_by_user_id INTEGER NOT NULL
+        REFERENCES user_accounts(user_id)
+        ON DELETE RESTRICT,
+
+    thesis_session_id INTEGER NOT NULL
+        REFERENCES academic_sessions(session_id)
+        ON DELETE RESTRICT,
+
+    meeting_date DATE NOT NULL,
+    meeting_time TIME NOT NULL,
+
+    meeting_type VARCHAR(20) NOT NULL
+        CHECK (meeting_type IN ('Online', 'In Person')),
+
+    meeting_link TEXT,
+    meeting_location VARCHAR(255),
+
+    notes TEXT,
+
+    status VARCHAR(20) NOT NULL DEFAULT 'Upcoming'
+        CHECK (status IN ('Upcoming', 'Completed', 'Cancelled')),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    -- Online meetings require a link.
+    -- In-person meetings require a location.
+    CONSTRAINT chk_meeting_details CHECK (
+        (
+            meeting_type = 'Online'
+            AND meeting_link IS NOT NULL
+            AND TRIM(meeting_link) <> ''
+            AND meeting_location IS NULL
+        )
+        OR
+        (
+            meeting_type = 'In Person'
+            AND meeting_location IS NOT NULL
+            AND TRIM(meeting_location) <> ''
+            AND meeting_link IS NULL
+        )
+    )
+);
+
+
+-- ==========================================
+-- 2. MEETING GROUPS
+-- One meeting can be connected to multiple groups.
+-- ==========================================
+
+CREATE TABLE supervisor_meeting_groups (
+    meeting_id INTEGER NOT NULL
+        REFERENCES supervisor_meetings(meeting_id)
+        ON DELETE CASCADE,
+
+    group_id INTEGER NOT NULL,
+    thesis_session_id INTEGER NOT NULL,
+
+    PRIMARY KEY (meeting_id, group_id),
+
+    CONSTRAINT fk_meeting_group
+        FOREIGN KEY (group_id, thesis_session_id)
+        REFERENCES thesis_groups(group_id, thesis_session_id)
+        ON DELETE CASCADE
+);
+
+
+-- ==========================================
+-- 3. INDEXES
+-- ==========================================
+
+CREATE INDEX idx_supervisor_meetings_session
+ON supervisor_meetings(thesis_session_id);
+
+CREATE INDEX idx_supervisor_meetings_creator
+ON supervisor_meetings(created_by_user_id);
+
+CREATE INDEX idx_meeting_groups_group
+ON supervisor_meeting_groups(group_id);
