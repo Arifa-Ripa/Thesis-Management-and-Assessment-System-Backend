@@ -29,6 +29,7 @@ const createPostRoutes = require("./routes/supervisorRoutes/createPostRoutes");
 const groupsRoutes = require("./routes/supervisorRoutes/groupsRoutes");
 const committeeDetailRoutes = require("./routes/supervisorRoutes/committeeRoutes");
 const evaluationRoutes = require("./routes/supervisorRoutes/evaluationRoutes");
+const directorResultsRoutes = require("./routes/directorRoutes/resultsRoutes");
 
 
 const app = express();
@@ -64,7 +65,7 @@ app.use(
     "/api/director/examiner-assignments",
     examinerAssignmentRoutes);
 
-
+app.use("/api/director/results", directorResultsRoutes);
 app.use("/api/student/dashboard", studentDashboardRoutes);
 app.use("/api/student/submissions", studentSubmissionRoutes);
 app.use("/api/student-profile", studentProfileRoutes);

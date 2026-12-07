@@ -1,4 +1,3 @@
-
 const pool = require("../../db");
 
 const MIN_EXAMINERS = 2;
