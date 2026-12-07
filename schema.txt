@@ -670,6 +670,25 @@ CREATE TABLE supervisor_meetings (
 
     created_by_user_id INTEGER NOT NULL
         REFERENCES user_accounts(user_id)
+--------------------------------------
+
+-- ==========================================
+-- STUDENT EVALUATIONS
+-- ==========================================
+
+CREATE TABLE IF NOT EXISTS student_evaluations (
+    evaluation_id SERIAL PRIMARY KEY,
+
+    enrollment_id INTEGER NOT NULL
+        REFERENCES thesis_enrollments(enrollment_id)
+        ON DELETE CASCADE,
+
+    student_id INTEGER NOT NULL
+        REFERENCES students(student_id)
+        ON DELETE RESTRICT,
+
+    group_id INTEGER NOT NULL
+        REFERENCES thesis_groups(group_id)
         ON DELETE RESTRICT,
 
     thesis_session_id INTEGER NOT NULL
@@ -689,6 +708,122 @@ CREATE TABLE supervisor_meetings (
 
     status VARCHAR(20) NOT NULL DEFAULT 'Upcoming'
         CHECK (status IN ('Upcoming', 'Completed', 'Cancelled')),
+    evaluator_teacher_id INTEGER NOT NULL
+        REFERENCES teachers(teacher_id)
+        ON DELETE RESTRICT,
+
+    report_submission_id BIGINT NOT NULL
+        REFERENCES thesis_submissions(submission_id)
+        ON DELETE RESTRICT,
+
+    evaluation_type VARCHAR(30) NOT NULL
+        CHECK (
+            evaluation_type IN (
+                'supervisor',
+                'presentation',
+                'final_report'
+            )
+        ),
+
+    marks NUMERIC(5,2) NOT NULL
+        CHECK (marks >= 0),
+
+    max_marks NUMERIC(5,2) NOT NULL,
+
+    created_at TIMESTAMPTZ NOT NULL
+        DEFAULT CURRENT_TIMESTAMP,
+
+    updated_at TIMESTAMPTZ NOT NULL
+        DEFAULT CURRENT_TIMESTAMP,
+
+    -- One evaluation per student, category and evaluator.
+    CONSTRAINT uq_student_evaluation
+        UNIQUE (
+            enrollment_id,
+            evaluation_type,
+            evaluator_teacher_id
+        ),
+
+    -- Enforce category-specific maximum marks.
+    CONSTRAINT chk_evaluation_max_marks
+        CHECK (
+            (evaluation_type = 'supervisor'
+                AND max_marks = 50)
+            OR
+            (evaluation_type = 'presentation'
+                AND max_marks = 30)
+            OR
+            (evaluation_type = 'final_report'
+                AND max_marks = 20)
+        ),
+
+    CONSTRAINT chk_evaluation_marks
+        CHECK (marks <= max_marks)
+);
+
+
+-- ==========================================
+-- INDEXES
+-- ==========================================
+
+CREATE INDEX IF NOT EXISTS idx_student_evaluations_session
+ON student_evaluations(thesis_session_id);
+
+CREATE INDEX IF NOT EXISTS idx_student_evaluations_student
+ON student_evaluations(student_id);
+
+CREATE INDEX IF NOT EXISTS idx_student_evaluations_group
+ON student_evaluations(group_id);
+
+CREATE INDEX IF NOT EXISTS idx_student_evaluations_evaluator
+ON student_evaluations(evaluator_teacher_id);
+
+
+-- ==========================================
+-- UPDATED_AT TRIGGER
+-- ==========================================
+
+DROP TRIGGER IF EXISTS trg_student_evaluations_updated_at
+ON student_evaluations;
+
+CREATE TRIGGER trg_student_evaluations_updated_at
+BEFORE UPDATE ON student_evaluations
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at();
+
+-- Remove the old fixed maximum marks constraint.
+ALTER TABLE student_evaluations
+DROP CONSTRAINT IF EXISTS chk_evaluation_max_marks;
+
+-- Keep marks within the maximum stored with that evaluation.
+ALTER TABLE student_evaluations
+DROP CONSTRAINT IF EXISTS chk_evaluation_marks;
+
+ALTER TABLE student_evaluations
+ADD CONSTRAINT chk_evaluation_marks
+CHECK (marks >= 0 AND marks <= max_marks);
+
+-- Store the maximum marks selected by each evaluating teacher.
+CREATE TABLE IF NOT EXISTS evaluation_category_settings (
+    setting_id SERIAL PRIMARY KEY,
+
+    evaluator_teacher_id INTEGER NOT NULL
+        REFERENCES teachers(teacher_id) ON DELETE CASCADE,
+
+    thesis_session_id INTEGER NOT NULL
+        REFERENCES academic_sessions(session_id) ON DELETE CASCADE,
+
+    evaluation_type VARCHAR(30) NOT NULL
+        CHECK (
+            evaluation_type IN (
+                'supervisor',
+                'presentation',
+                'final_report'
+            )
+        ),
+
+    max_marks NUMERIC(7,2) NOT NULL
+        CHECK (max_marks > 0),
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -747,3 +882,16 @@ ON supervisor_meetings(created_by_user_id);
 
 CREATE INDEX idx_meeting_groups_group
 ON supervisor_meeting_groups(group_id);
+    CONSTRAINT uq_evaluation_category_setting
+        UNIQUE (
+            evaluator_teacher_id,
+            thesis_session_id,
+            evaluation_type
+        )
+);
+
+CREATE INDEX IF NOT EXISTS idx_evaluation_settings_teacher
+ON evaluation_category_settings(evaluator_teacher_id);
+
+CREATE INDEX IF NOT EXISTS idx_evaluation_settings_session
+ON evaluation_category_settings(thesis_session_id);
