@@ -25,7 +25,19 @@ const getStudentMeetings = async (req, res) => {
                 m.meeting_link,
                 m.meeting_location,
                 m.notes,
-                m.status,
+
+                CASE
+                    WHEN LOWER(TRIM(m.status)) = 'cancelled'
+                        THEN 'Cancelled'
+
+                    WHEN (
+                        m.meeting_date + m.meeting_time
+                    ) <= CURRENT_TIMESTAMP
+                        THEN 'Completed'
+
+                    ELSE 'Upcoming'
+                END AS status,
+
                 m.created_by_user_id,
                 creator.full_name AS created_by_name,
 
@@ -118,7 +130,7 @@ const getStudentMeetings = async (req, res) => {
                 AND ts.academic_session_id = m.thesis_session_id
 
             WHERE s.user_id = $1
-                AND m.status IN ('Upcoming', 'Completed')
+                AND LOWER(TRIM(m.status)) <> 'cancelled'
 
             GROUP BY
                 m.meeting_id,

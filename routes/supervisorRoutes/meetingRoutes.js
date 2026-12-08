@@ -15,28 +15,28 @@ const {
 
 // Get groups assigned to the logged-in supervisor/co-supervisor
 router.get(
-    "/meetings/groups",
+    "/groups",
     authenticateToken,
     getAssignedGroups
 );
 
 // Get all shared meetings
 router.get(
-    "/meetings",
+    "/",
     authenticateToken,
     getMeetings
 );
 
 // Schedule a meeting
 router.post(
-    "/meetings",
+    "/",
     authenticateToken,
     createMeeting
 );
 
 // Cancel a meeting
 router.patch(
-    "/meetings/:meetingId/cancel",
+    "/:meetingId/cancel",
     authenticateToken,
     cancelMeeting
 );

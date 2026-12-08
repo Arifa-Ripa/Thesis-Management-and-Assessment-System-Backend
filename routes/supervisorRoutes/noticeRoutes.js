@@ -1,0 +1,32 @@
+
+const express = require("express");
+
+const router = express.Router();
+
+const {
+    getAssignedGroups,
+    getDirectorNotices,
+    getMyNotices,
+    createNotice
+} = require("../../controllers/teacherControllers/supervisorNoticeController");
+
+const {
+    authenticateToken
+} = require("../../middleware/authMiddleware");
+
+// All routes require authentication
+router.use(authenticateToken);
+
+// Get groups assigned to the logged-in supervisor
+router.get("/groups", getAssignedGroups);
+
+// Get notices published by the Director
+router.get("/director", getDirectorNotices);
+
+// Get notices created by the logged-in supervisor
+router.get("/", getMyNotices);
+
+// Create a notice for selected groups
+router.post("/", createNotice);
+
+module.exports = router;
