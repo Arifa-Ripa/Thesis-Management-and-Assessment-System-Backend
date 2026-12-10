@@ -1,33 +1,41 @@
-
 const express = require("express");
 const router = express.Router();
 
-const {
-    getSessions,
-    getTeachers,
-    getProposals,
-    updateProposal,
-    finalizeProposals,
-} = require("../../controllers/directorControllers/proposalController");
+const proposalController = require("../../controllers/directorControllers/proposalController");
 
-const {
+// Keep your existing authentication middleware.
+const { authenticateToken, requireDirector } = require("../../middleware/authMiddleware");
+
+// Get academic sessions
+router.get(
+    "/sessions",
     authenticateToken,
     requireDirector,
-} = require("../../middleware/authMiddleware");
+    proposalController.getSessions
+);
 
-router.use(authenticateToken, requireDirector);
+// Get active teachers
+router.get(
+    "/teachers",
+    authenticateToken,
+    requireDirector,
+    proposalController.getTeachers
+);
 
-router.get("/sessions", getSessions);
+// Get proposals
+router.get(
+    "/",
+    authenticateToken,
+    requireDirector,
+    proposalController.getProposals
+);
 
-router.get("/teachers", getTeachers);
-
-router.get("/", getProposals);
-
-router.patch("/:id", updateProposal);
-
-router.post(
-    "/sessions/:sessionId/finalize",
-    finalizeProposals
+// Save or edit an individual proposal decision
+router.patch(
+    "/:id",
+    authenticateToken,
+    requireDirector,
+    proposalController.updateProposal
 );
 
 module.exports = router;
