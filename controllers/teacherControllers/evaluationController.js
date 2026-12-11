@@ -1,3 +1,4 @@
+
 const pool = require("../../db");
 
 const VALID_TYPES = ["supervisor", "presentation", "final_report"];
@@ -63,7 +64,6 @@ async function ensureEvaluationDatabase() {
         )
       `);
 
-      // Remove the previous fixed 50/30/20 marks restriction.
       await pool.query(`
         ALTER TABLE student_evaluations
         DROP CONSTRAINT IF EXISTS chk_evaluation_max_marks
@@ -80,10 +80,6 @@ async function ensureEvaluationDatabase() {
 // ======================================================
 // APPROVED PROPOSAL JOIN
 // ======================================================
-
-// Gets the latest approved proposal's supervisor and
-// co-supervisor when those IDs are not available in the
-// final submission.
 
 const APPROVED_PROPOSAL_JOIN = `
   LEFT JOIN LATERAL (
@@ -104,19 +100,55 @@ const APPROVED_PROPOSAL_JOIN = `
 `;
 
 // ======================================================
-// ELIGIBLE STUDENT QUERY
+// PRESENTATION COMMITTEE CONDITION
 // ======================================================
 
-// supervisor:
-//   Assigned supervisor or co-supervisor.
+// A teacher can evaluate presentations if they are:
 //
-// presentation:
-//   Every teacher can evaluate every student.
+// 1. Committee chairman
+// 2. Registered committee member
+// 3. Registered external examiner
 //
-// final_report:
-//   Only assigned examiners with finalized assignments.
+// teacherParam must be the correct SQL placeholder:
 //
-// All three evaluations use the final submitted report.
+// getEligibleStudentsQuery(): $1 = teacherId
+// getEvaluationSessions():    $2 = teacherId
+//
+// IMPORTANT:
+// The current committee schema does not directly connect
+// a committee to an individual thesis group. Therefore,
+// this checks committee membership at session level.
+
+function getPresentationCommitteeCondition(teacherParam) {
+  return `
+    EXISTS (
+      SELECT 1
+
+      FROM thesis_committees tc
+
+      WHERE tc.academic_session_id = tgm.thesis_session_id
+
+        AND (
+          tc.chairman_teacher_id = ${teacherParam}
+
+          OR tc.external_examiner_teacher_id = ${teacherParam}
+
+          OR EXISTS (
+            SELECT 1
+
+            FROM thesis_committee_members tcm
+
+            WHERE tcm.committee_id = tc.committee_id
+              AND tcm.teacher_id = ${teacherParam}
+          )
+        )
+    )
+  `;
+}
+
+// ======================================================
+// ELIGIBLE STUDENT QUERY
+// ======================================================
 
 function getEligibleStudentsQuery() {
   return `
@@ -186,14 +218,18 @@ function getEligibleStudentsQuery() {
 
         OR
 
-        -- Presentation evaluation: every teacher
+        -- Presentation evaluation:
+        -- Committee chairman, member, or external examiner
         (
           $3 = 'presentation'
+
+          AND ${getPresentationCommitteeCondition("$1")}
         )
 
         OR
 
-        -- Final report evaluation: assigned examiners only
+        -- Final report evaluation:
+        -- Assigned examiners with finalized assignments
         (
           $3 = 'final_report'
 
@@ -272,56 +308,60 @@ const getEvaluationSessions = async (req, res) => {
           ON a.session_id = tgm.thesis_session_id
 
         WHERE
-  (
-    -- Supervisor evaluation
-    (
-      $1 = 'supervisor'
+          (
+            -- Supervisor evaluation
+            (
+              $1 = 'supervisor'
 
-      AND (
-        COALESCE(
-          ts.supervisor_teacher_id,
-          approved_proposal.supervisor_teacher_id
-        ) = $2
+              AND (
+                COALESCE(
+                  ts.supervisor_teacher_id,
+                  approved_proposal.supervisor_teacher_id
+                ) = $2
 
-        OR
+                OR
 
-        COALESCE(
-          ts.co_supervisor_teacher_id,
-          approved_proposal.co_supervisor_teacher_id
-        ) = $2
-      )
-    )
+                COALESCE(
+                  ts.co_supervisor_teacher_id,
+                  approved_proposal.co_supervisor_teacher_id
+                ) = $2
+              )
+            )
 
-    OR
+            OR
 
-    -- Presentation evaluation: every teacher
-    (
-      $1 = 'presentation'
-    )
+            -- Presentation evaluation:
+            -- Committee chairman, member, or external examiner
+            (
+              $1 = 'presentation'
 
-    OR
+              AND ${getPresentationCommitteeCondition("$2")}
+            )
 
-    -- Final report evaluation: assigned examiners only
-    (
-      $1 = 'final_report'
+            OR
 
-      AND EXISTS (
-        SELECT 1
+            -- Final report evaluation:
+            -- Assigned examiners with finalized assignments
+            (
+              $1 = 'final_report'
 
-        FROM examiner_assignments ea
+              AND EXISTS (
+                SELECT 1
 
-        INNER JOIN examiner_assignment_members eam
-          ON eam.assignment_id = ea.assignment_id
+                FROM examiner_assignments ea
 
-        WHERE
-          ea.group_id = tg.group_id
-          AND eam.teacher_id = $2
-          AND LOWER(COALESCE(ea.assignment_status, '')) = 'finalized'
-      )
-    )
-  )
+                INNER JOIN examiner_assignment_members eam
+                  ON eam.assignment_id = ea.assignment_id
 
-ORDER BY a.session_name DESC
+                WHERE
+                  ea.group_id = tg.group_id
+                  AND eam.teacher_id = $2
+                  AND LOWER(COALESCE(ea.assignment_status, '')) = 'finalized'
+              )
+            )
+          )
+
+        ORDER BY a.session_name DESC
       `,
       [type, teacherId]
     );
@@ -331,7 +371,13 @@ ORDER BY a.session_name DESC
     });
 
   } catch (error) {
-    console.error("getEvaluationSessions error:", error);
+    console.error("getEvaluationSessions error:", {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+      table: error.table,
+      column: error.column,
+    });
 
     return res.status(500).json({
       message: "Failed to load evaluation sessions.",
@@ -375,6 +421,25 @@ const getEvaluationStudents = async (req, res) => {
     }
 
     const teacherId = teacherResult.rows[0].teacher_id;
+
+    const teacherInfoResult = await pool.query(
+      `
+        SELECT ua.full_name AS teacher_name
+
+        FROM teachers t
+
+        INNER JOIN user_accounts ua
+          ON ua.user_id = t.user_id
+
+        WHERE t.teacher_id = $1
+
+        LIMIT 1
+      `,
+      [teacherId]
+    );
+
+    const teacherName =
+      teacherInfoResult.rows[0]?.teacher_name || "";
 
     // Get only students the logged-in teacher can evaluate.
     const studentsResult = await pool.query(
@@ -451,10 +516,18 @@ const getEvaluationStudents = async (req, res) => {
       maxMarks: settingsResult.rows.length > 0
         ? Number(settingsResult.rows[0].max_marks)
         : "",
+
+      teacherName,
     });
 
   } catch (error) {
-    console.error("getEvaluationStudents error:", error);
+    console.error("getEvaluationStudents error:", {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+      table: error.table,
+      column: error.column,
+    });
 
     return res.status(500).json({
       message: "Failed to load evaluation data.",
@@ -565,6 +638,9 @@ const saveEvaluations = async (req, res) => {
     // ----------------------------------------------
     // VERIFY STUDENT ELIGIBILITY AGAIN
     // ----------------------------------------------
+
+    // The same eligibility query is used here.
+    // This prevents unauthorized direct API requests.
 
     const eligibleResult = await client.query(
       getEligibleStudentsQuery(),
@@ -714,7 +790,13 @@ const saveEvaluations = async (req, res) => {
       await client.query("ROLLBACK").catch(() => {});
     }
 
-    console.error("saveEvaluations error:", error);
+    console.error("saveEvaluations error:", {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+      table: error.table,
+      column: error.column,
+    });
 
     return res.status(500).json({
       message: "Failed to save evaluations.",
