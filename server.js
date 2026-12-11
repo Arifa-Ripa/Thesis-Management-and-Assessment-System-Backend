@@ -52,6 +52,7 @@ const committeeDetailRoutes = require("./routes/supervisorRoutes/committeeRoutes
 const evaluationRoutes = require("./routes/supervisorRoutes/evaluationRoutes");
 const supervisorMeetingRoutes = require("./routes/supervisorRoutes/meetingRoutes");
 const supervisorNoticeRoutes = require("./routes/supervisorRoutes/noticeRoutes");
+const resultArchiveRoutes = require("./routes/directorRoutes/resultArchiveRoutes");
 
 // ==========================================
 // APP CONFIGURATION
@@ -67,15 +68,7 @@ app.use(
 
 app.use(express.json({ limit: "1mb" }));
 
-// ==========================================
-// AUTHENTICATION
-// ==========================================
-
 app.use("/api/auth", authRoutes);
-
-// ==========================================
-// ADMIN API ROUTES
-// ==========================================
 
 app.use("/api/sessions", sessionRoutes);
 app.use("/api/students", studentRoutes);
@@ -83,10 +76,6 @@ app.use("/api/teachers", teacherRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/enrollments", enrollmentRoutes);
-
-// ==========================================
-// DIRECTOR API ROUTES
-// ==========================================
 
 app.use("/api/committees", committeeRoutes);
 app.use("/api/submission-periods", submissionPeriodRoutes);
@@ -96,9 +85,8 @@ app.use("/api/director/examiner-assignments", examinerAssignmentRoutes);
 app.use("/api/director/results", directorResultsRoutes);
 app.use("/api/director/notices", noticeRoutes);
 
-// ==========================================
-// STUDENT API ROUTES
-// ==========================================
+app.use("/api/director/result-archive", resultArchiveRoutes);
+
 
 app.use("/api/student/dashboard", studentDashboardRoutes);
 app.use("/api/student/submissions", studentSubmissionRoutes);
