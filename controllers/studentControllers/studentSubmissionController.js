@@ -526,6 +526,57 @@ async function saveStudentSubmission(req, res) {
 
     const groupId = groupResult.rows[0].group_id;
 
+
+    // =========================================
+    // CHECK SUPERVISOR ASSIGNMENT BEFORE FINAL SUBMISSION
+    // =========================================
+
+    if (type === "final") {
+      const proposalResult = await client.query(
+        `
+        SELECT
+            review_status,
+            supervisor_teacher_id,
+            co_supervisor_teacher_id
+
+        FROM thesis_submissions
+
+        WHERE group_id = $1
+          AND submission_type = 'proposal'
+
+        LIMIT 1
+
+        FOR UPDATE
+        `,
+        [groupId]
+      );
+
+      if (proposalResult.rowCount === 0) {
+        return await rollbackAndRespond(
+          client,
+          res,
+          403,
+          "Your group must submit a thesis proposal before submitting the final thesis report."
+        );
+      }
+
+      const proposal = proposalResult.rows[0];
+
+      if (
+        proposal.review_status !== "Approved" ||
+        !proposal.supervisor_teacher_id ||
+        !proposal.co_supervisor_teacher_id
+      ) {
+        return await rollbackAndRespond(
+          client,
+          res,
+          403,
+          "Your thesis proposal must be approved, and both a supervisor and co-supervisor must be assigned by the Director before submitting the final thesis report."
+        );
+      }
+    }
+
+
     // =========================================
     // VERIFY GROUP MEMBERS
     // =========================================

@@ -1,55 +1,74 @@
 
 const jwt = require("jsonwebtoken");
 
+// ==========================================
+// AUTHENTICATE USER
+// ==========================================
+
 function authenticateToken(req, res, next) {
-  const authorization = req.headers.authorization;
-  const token = authorization?.startsWith("Bearer ")
-    ? authorization.slice(7)
-    : null;
+    const authorization = req.headers.authorization;
 
-  if (!token) {
-    return res.status(401).json({ message: "Please log in first." });
-  }
+    const token = authorization?.startsWith("Bearer ")
+        ? authorization.slice(7)
+        : null;
 
-  if (!process.env.JWT_SECRET) {
-    return res.status(500).json({ message: "Server authentication is not configured." });
-  }
+    if (!token) {
+        return res.status(401).json({
+            message: "Please log in first.",
+        });
+    }
 
-  try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
-  } catch {
-    return res.status(401).json({ message: "Your login session is invalid or expired." });
-  }
+    if (!process.env.JWT_SECRET) {
+        return res.status(500).json({
+            message: "Server authentication is not configured.",
+        });
+    }
+
+    try {
+        req.user = jwt.verify(token, process.env.JWT_SECRET);
+        next();
+    } catch (error) {
+        return res.status(401).json({
+            message: "Your login session is invalid or expired.",
+        });
+    }
 }
+
+// ==========================================
+// SYSTEM ADMIN ONLY
+// ==========================================
 
 function requireAdmin(req, res, next) {
-  if (!req.user || req.user.account_type !== "system_admin") {
-    return res.status(403).json({
-      message: "Only the system admin can perform this action.",
-    });
-  }
+    if (req.user?.account_type !== "system_admin") {
+        return res.status(403).json({
+            message: "Only the system admin can perform this action.",
+        });
+    }
 
-  next();
+    next();
 }
 
-const requireDirector = (req, res, next) => {
-    const accountType =
-        req.user?.account_type ||
-        req.user?.accountType ||
-        req.user?.role;
+// ==========================================
+// DIRECTOR ONLY
+// ==========================================
+
+function requireDirector(req, res, next) {
+    const accountType = req.user?.account_type;
 
     if (
         typeof accountType !== "string" ||
         accountType.toLowerCase() !== "director"
     ) {
         return res.status(403).json({
-            message: "Access denied. Only the Director can manage submission periods."
+            message: "Access denied. Only the Director can perform this action.",
         });
     }
 
     next();
+}
+
+module.exports = {
+    authenticateToken,
+    requireAdmin,
+    requireDirector,
 };
-
-
-module.exports = { authenticateToken, requireAdmin, requireDirector };

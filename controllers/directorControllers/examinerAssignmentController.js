@@ -8,9 +8,17 @@ const MAX_EXAMINERS = 4;
 // HELPER: GET DIRECTOR ID
 // =========================================
 
+
 function getDirectorId(req) {
-    return req.user?.user_id;
+    return (
+        req.user?.user_id ??
+        req.user?.userId ??
+        req.user?.id ??
+        req.user?.director_id ??
+        null
+    );
 }
+
 
 // =========================================
 // HELPER: VALIDATE EXAMINER INPUT
@@ -479,20 +487,21 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             )
 
             VALUES (
-                $1,
-                $2,
-                'Draft',
-                $3,
-                NOW(),
-                NOW()
-            )
+    $1,
+    $2,
+    'Finalized',
+    $3,
+    NOW(),
+    NOW()
+)
 
-            ON CONFLICT (group_id)
+ON CONFLICT (group_id)
 
-            DO UPDATE SET
-                required_examiners = EXCLUDED.required_examiners,
-                assigned_by = EXCLUDED.assigned_by,
-                updated_at = NOW()
+DO UPDATE SET
+    required_examiners = EXCLUDED.required_examiners,
+    assignment_status = 'Finalized',
+    assigned_by = EXCLUDED.assigned_by,
+    updated_at = NOW()
 
             RETURNING
                 assignment_id,
@@ -581,288 +590,7 @@ const saveExaminerAssignmentDraft = async (req, res) => {
     }
 };
 
-// =========================================
-// FINALIZE PENDING ASSIGNMENTS IN A SESSION
-// =========================================
 
-const finalizeExaminerAssignments = async (req, res) => {
-    const client = await pool.connect();
-
-    let transactionStarted = false;
-
-    try {
-        const directorId = getDirectorId(req);
-        const sessionId = Number(req.body.sessionId);
-
-        if (!directorId) {
-            return res.status(401).json({
-                success: false,
-                message: "Director authentication is required.",
-            });
-        }
-
-        if (
-            !Number.isInteger(sessionId) ||
-            sessionId <= 0
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "A valid academic session ID is required.",
-            });
-        }
-
-        await client.query("BEGIN");
-        transactionStarted = true;
-
-        // -------------------------------------
-        // GET GROUPS IN SELECTED SESSION
-        // -------------------------------------
-
-        const groupsResult = await client.query(
-            `
-            SELECT
-                tg.group_id,
-
-                COALESCE(
-                    ts.supervisor_teacher_id,
-                    approved_proposal.supervisor_teacher_id
-                ) AS supervisor_teacher_id,
-
-                COALESCE(
-                    ts.co_supervisor_teacher_id,
-                    approved_proposal.co_supervisor_teacher_id
-                ) AS co_supervisor_teacher_id,
-
-                ea.assignment_id,
-                ea.required_examiners,
-                ea.assignment_status
-
-            FROM thesis_groups tg
-
-            JOIN thesis_submissions ts
-                ON ts.group_id = tg.group_id
-                AND ts.submission_type = 'final'
-
-            JOIN academic_sessions a
-                ON a.session_id = ts.academic_session_id
-
-            ${APPROVED_PROPOSAL_JOIN}
-
-            LEFT JOIN examiner_assignments ea
-                ON ea.group_id = tg.group_id
-
-            WHERE a.session_id = $1
-
-            ORDER BY tg.group_id
-
-            FOR UPDATE OF tg
-            `,
-            [sessionId]
-        );
-
-        const groups = groupsResult.rows;
-
-        if (groups.length === 0) {
-            await client.query("ROLLBACK");
-            transactionStarted = false;
-
-            return res.status(400).json({
-                success: false,
-                message:
-                    "No final submissions found in this academic session.",
-            });
-        }
-
-        // -------------------------------------
-        // FIND DRAFT ASSIGNMENTS
-        // -------------------------------------
-
-        const pendingGroups = groups.filter(
-            (group) =>
-                String(group.assignment_status || "").toLowerCase() ===
-                "draft"
-        );
-
-        if (pendingGroups.length === 0) {
-            await client.query("ROLLBACK");
-            transactionStarted = false;
-
-            return res.status(409).json({
-                success: false,
-                message:
-                    "There are no saved Draft assignments to finalize in this session.",
-            });
-        }
-
-        // -------------------------------------
-        // VALIDATE EVERY PENDING ASSIGNMENT
-        // -------------------------------------
-
-        for (const group of pendingGroups) {
-            if (!group.assignment_id) {
-                throw new Error(
-                    `Group ${group.group_id} does not have an examiner assignment.`
-                );
-            }
-
-            // Get assigned examiners.
-            const membersResult = await client.query(
-                `
-                SELECT teacher_id
-
-                FROM examiner_assignment_members
-
-                WHERE assignment_id = $1
-
-                ORDER BY slot_number
-                `,
-                [group.assignment_id]
-            );
-
-            const required = Number(group.required_examiners);
-
-            // Validate examiner count.
-            if (
-                !Number.isInteger(required) ||
-                required < MIN_EXAMINERS ||
-                required > MAX_EXAMINERS ||
-                membersResult.rowCount !== required
-            ) {
-                throw new Error(
-                    `Group ${group.group_id} does not have exactly ${required} examiners.`
-                );
-            }
-
-            const examinerIds = membersResult.rows.map(
-                (member) => Number(member.teacher_id)
-            );
-
-            // Validate duplicate examiners.
-            if (
-                new Set(examinerIds).size !== examinerIds.length
-            ) {
-                throw new Error(
-                    `Group ${group.group_id} contains duplicate examiners.`
-                );
-            }
-
-            // ---------------------------------
-            // EXCLUDE SUPERVISOR AND CO-SUPERVISOR
-            // ---------------------------------
-
-            const excludedIds = getExcludedTeacherIds(group);
-
-            if (
-                examinerIds.some((id) => excludedIds.includes(id))
-            ) {
-                throw new Error(
-                    `Group ${group.group_id} has a supervisor assigned as an examiner.`
-                );
-            }
-
-            // ---------------------------------
-            // VERIFY ACTIVE TEACHERS
-            // ---------------------------------
-            //
-            // Any active teacher is acceptable.
-            // Committee membership is not checked.
-            // ---------------------------------
-
-            const activeTeachersResult = await client.query(
-                `
-                SELECT t.teacher_id
-
-                FROM teachers t
-
-                JOIN user_accounts u
-                    ON u.user_id = t.user_id
-
-                WHERE
-                    t.teacher_id = ANY($1::integer[])
-                    AND u.account_type = 'teacher'
-                    AND u.is_active = TRUE
-                `,
-                [examinerIds]
-            );
-
-            if (activeTeachersResult.rowCount !== required) {
-                throw new Error(
-                    `Group ${group.group_id} contains an invalid or inactive examiner.`
-                );
-            }
-        }
-
-        // -------------------------------------
-        // FINALIZE ONLY DRAFT ASSIGNMENTS
-        // -------------------------------------
-
-        const assignmentIds = pendingGroups.map(
-            (group) => group.assignment_id
-        );
-
-        const updateResult = await client.query(
-            `
-            UPDATE examiner_assignments
-
-            SET
-                assignment_status = 'Finalized',
-                assigned_by = $1,
-                finalized_at = NOW(),
-                updated_at = NOW()
-
-            WHERE
-                assignment_id = ANY($2::integer[])
-                AND assignment_status = 'Draft'
-
-            RETURNING assignment_id
-            `,
-            [directorId, assignmentIds]
-        );
-
-        if (updateResult.rowCount !== pendingGroups.length) {
-            throw new Error(
-                "Some assignments changed during finalization. Please reload and try again."
-            );
-        }
-
-        // -------------------------------------
-        // COMMIT
-        // -------------------------------------
-
-        await client.query("COMMIT");
-        transactionStarted = false;
-
-        return res.json({
-            success: true,
-
-            message:
-                `Examiner assignments for ${pendingGroups.length} group(s) finalized successfully.`,
-
-            sessionId,
-            finalizedGroups: pendingGroups.length,
-        });
-
-    } catch (error) {
-        if (transactionStarted) {
-            await client.query("ROLLBACK").catch(() => {});
-        }
-
-        console.error(
-            "Finalize examiner assignments error:",
-            error
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                "Unable to finalize examiner assignments.",
-        });
-
-    } finally {
-        client.release();
-    }
-};
 
 // =========================================
 // EXPORTS
@@ -871,5 +599,4 @@ const finalizeExaminerAssignments = async (req, res) => {
 module.exports = {
     getExaminerAssignmentGroups,
     saveExaminerAssignmentDraft,
-    finalizeExaminerAssignments,
 };
