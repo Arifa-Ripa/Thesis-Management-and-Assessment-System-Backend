@@ -1,12 +1,11 @@
 
 const pool = require("../../db");
 
-
 const getMyThesisGroups = async (req, res) => {
   try {
     const userId = req.user.user_id;
 
-    // Find logged-in teacher
+    // Find the logged-in teacher
     const teacherResult = await pool.query(
       `
       SELECT teacher_id
@@ -18,6 +17,7 @@ const getMyThesisGroups = async (req, res) => {
 
     if (teacherResult.rows.length === 0) {
       return res.status(403).json({
+        success: false,
         message: "Teacher account not found.",
       });
     }
@@ -32,7 +32,9 @@ const getMyThesisGroups = async (req, res) => {
           tg.group_name,
           tg.thesis_session_id,
           ac.session_name,
+
           proposal.thesis_title,
+          proposal.document_link,
 
           CASE
               WHEN proposal.supervisor_teacher_id = $1
@@ -89,12 +91,14 @@ const getMyThesisGroups = async (req, res) => {
           tg.thesis_session_id,
           ac.session_name,
           proposal.thesis_title,
+          proposal.document_link,
           proposal.supervisor_teacher_id,
           proposal.co_supervisor_teacher_id
 
       ORDER BY
+          substring(ac.session_name FROM '^[0-9]{4}')::INTEGER DESC NULLS LAST,
           ac.session_name DESC,
-          tg.group_name
+          tg.group_name ASC
       `,
       [teacherId]
     );
@@ -118,6 +122,3 @@ const getMyThesisGroups = async (req, res) => {
 module.exports = {
   getMyThesisGroups,
 };
-
-
-

@@ -1,4 +1,3 @@
-
 const pool = require("../../db");
 
 // =========================================
@@ -243,7 +242,70 @@ const getDirectorResults = async (req, res) => {
 
 
     // -------------------------------------
-    // 3. PREPARE RESULT DATA
+    // 3. GET ALL COMMITTEE MEMBERS
+    // FOR THE SELECTED ACADEMIC SESSION
+    // -------------------------------------
+
+    const committeeMembersResult = await pool.query(
+      `
+      WITH committee_teachers AS (
+
+        -- Committee chairmen
+        SELECT
+          chairman_teacher_id AS teacher_id
+
+        FROM thesis_committees
+
+        WHERE academic_session_id = $1
+
+        UNION
+
+        -- Registered external examiners
+        SELECT
+          external_examiner_teacher_id AS teacher_id
+
+        FROM thesis_committees
+
+        WHERE academic_session_id = $1
+
+        UNION
+
+        -- Other registered committee members
+        SELECT
+          tcm.teacher_id
+
+        FROM thesis_committees tc
+
+        JOIN thesis_committee_members tcm
+          ON tcm.committee_id = tc.committee_id
+
+        WHERE tc.academic_session_id = $1
+      )
+
+      SELECT DISTINCT
+        t.teacher_id AS "teacherId",
+        ua.full_name AS name
+
+      FROM committee_teachers ct
+
+      JOIN teachers t
+        ON t.teacher_id = ct.teacher_id
+
+      JOIN user_accounts ua
+        ON ua.user_id = t.user_id
+
+      WHERE ct.teacher_id IS NOT NULL
+
+      ORDER BY ua.full_name
+      `,
+      [id]
+    );
+
+    const committeeMembers = committeeMembersResult.rows;
+
+
+    // -------------------------------------
+    // 4. GROUP EVALUATIONS BY ENROLLMENT
     // -------------------------------------
 
     const evaluationsByEnrollment = {};
@@ -265,6 +327,10 @@ const getDirectorResults = async (req, res) => {
       });
     }
 
+
+    // -------------------------------------
+    // 5. PREPARE RESULT DATA
+    // -------------------------------------
 
     const students = studentsResult.rows.map((student) => ({
       id: student.enrollment_id,
@@ -300,6 +366,10 @@ const getDirectorResults = async (req, res) => {
       ].filter(Boolean),
 
       examiners: student.examiners || [],
+
+      // All registered committee members for this session.
+      // The frontend checks which members are assigned to each student.
+      committeeMembers,
 
       evaluations:
         evaluationsByEnrollment[student.enrollment_id] || [],
