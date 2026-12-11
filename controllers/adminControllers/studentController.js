@@ -117,6 +117,9 @@ async function getStudents(req, res) {
 
 // POST /api/students
 // Body: { session: "2022-23", students: [...] }
+//
+// Every newly created student is automatically enrolled as Regular
+// in the thesis session matching their admission session.
 async function createStudents(req, res) {
   const { session, students } = req.body;
 
@@ -192,6 +195,7 @@ async function createStudents(req, res) {
       const encryptedTemporaryPassword =
         encryptTemporaryPassword(temporaryPassword);
 
+      // 1. Create the login account.
       const userResult = await client.query(
         `
         INSERT INTO user_accounts (
@@ -216,6 +220,7 @@ async function createStudents(req, res) {
 
       const userId = userResult.rows[0].user_id;
 
+      // 2. Create the student profile.
       const studentResult = await client.query(
         `
         INSERT INTO students (
@@ -229,24 +234,43 @@ async function createStudents(req, res) {
         [userId, registrationNo, sessionId]
       );
 
+      const studentId = studentResult.rows[0].student_id;
+
+      // 3. Automatically enroll this student as Regular.
+      // The admission session and thesis session are the same here.
+      await client.query(
+        `
+        INSERT INTO thesis_enrollments (
+          student_id,
+          thesis_session_id,
+          enrollment_type
+        )
+        VALUES ($1, $2, 'Regular')
+        `,
+        [studentId, sessionId]
+      );
+
       createdStudents.push({
-        id: studentResult.rows[0].student_id,
+        id: studentId,
         userId,
         name,
         registrationNo,
         email,
         session: session.trim(),
+        enrollmentType: "Regular",
+        enrollmentStatus: "Enrolled",
         passwordChanged: false,
         temporaryPassword,
       });
     }
 
+    // All three records are saved together.
     await client.query("COMMIT");
 
     // The temporary password is returned so the admin can see it
     // and export it. It is not stored as plaintext in the database.
     res.status(201).json({
-      message: `${createdStudents.length} student account(s) created successfully.`,
+      message: `${createdStudents.length} student account(s) created and automatically enrolled as Regular successfully.`,
       students: createdStudents,
     });
   } catch (error) {

@@ -124,9 +124,8 @@ async function getSessions(req, res) {
 }
 
 // GET /api/enrollments?session=21-22
-// Returns students admitted in the selected session or an earlier session.
-
-
+// Returns students admitted in the selected session and
+// students from earlier sessions enrolled as Drop.
 async function getEnrollments(req, res) {
   try {
     const session = await findSession(pool, req.query.session);
@@ -181,8 +180,6 @@ async function getEnrollments(req, res) {
     });
   }
 }
-
-
 
 // GET /api/enrollments/students?session=21-22&search=2021831003
 // Searches students from earlier admission sessions for Drop enrollment.
@@ -243,16 +240,20 @@ async function searchDropStudents(req, res) {
 }
 
 // POST /api/enrollments
-// Body: { registrationNo, thesisSession, enrollmentType: "Regular" | "Drop" }
+// Body: { registrationNo, thesisSession, enrollmentType: "Drop" }
+//
+// Regular enrollment is now automatic during student account creation.
+// This endpoint only permits manual Drop enrollment.
 async function createEnrollment(req, res) {
   try {
     const registrationNo = requireRegistrationNo(req.body.registrationNo);
     const session = await findSession(pool, req.body.thesisSession);
     const enrollmentType = req.body.enrollmentType;
 
-    if (!["Regular", "Drop"].includes(enrollmentType)) {
+    if (enrollmentType !== "Drop") {
       return res.status(400).json({
-        message: 'Enrollment type must be "Regular" or "Drop".',
+        message:
+          'Regular enrollment is automatic. Manual enrollment is only allowed for "Drop" students.',
       });
     }
 
@@ -272,19 +273,7 @@ async function createEnrollment(req, res) {
       });
     }
 
-    if (
-      enrollmentType === "Regular" &&
-      admissionYear !== session.startYear
-    ) {
-      return res.status(400).json({
-        message: "Regular enrollment is only allowed for students admitted in the same session.",
-      });
-    }
-
-    if (
-      enrollmentType === "Drop" &&
-      admissionYear >= session.startYear
-    ) {
+    if (admissionYear >= session.startYear) {
       return res.status(400).json({
         message: "Drop enrollment is only allowed for students admitted in an earlier session.",
       });
@@ -293,11 +282,11 @@ async function createEnrollment(req, res) {
     const result = await pool.query(
       `INSERT INTO thesis_enrollments
          (student_id, thesis_session_id, enrollment_type)
-       VALUES ($1, $2, $3)
+       VALUES ($1, $2, 'Drop')
        ON CONFLICT (student_id, thesis_session_id) DO NOTHING
        RETURNING enrollment_id, student_id, thesis_session_id,
                  enrollment_type, status, created_at`,
-      [student.student_id, session.session_id, enrollmentType]
+      [student.student_id, session.session_id]
     );
 
     if (result.rows.length === 0) {
@@ -307,7 +296,7 @@ async function createEnrollment(req, res) {
     }
 
     return res.status(201).json({
-      message: "Student enrolled successfully.",
+      message: "Student enrolled as Drop successfully.",
       enrollment: result.rows[0],
     });
   } catch (error) {
@@ -352,7 +341,7 @@ async function createDropEnrollments(req, res) {
       ...new Set(registrationNos.map((value) => value.trim())),
     ];
 
-    const session = await findSession(pool, thesisSession);
+    const session = await findSession(client, thesisSession);
 
     await client.query("BEGIN");
 
