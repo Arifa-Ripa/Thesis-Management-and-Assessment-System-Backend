@@ -1,6 +1,5 @@
 
 const express = require("express");
-
 const router = express.Router();
 
 const {
@@ -11,22 +10,23 @@ const {
 } = require("../../controllers/teacherControllers/supervisorNoticeController");
 
 const {
-    authenticateToken
+    authenticateToken,
+    requireTeacherPortal
 } = require("../../middleware/authMiddleware");
 
-// All routes require authentication
 router.use(authenticateToken);
+router.use(requireTeacherPortal);
 
-// Get groups assigned to the logged-in supervisor
+// Get groups assigned to the logged-in supervisor.
 router.get("/groups", getAssignedGroups);
 
-// Get notices published by the Director
+// Get notices published by the Director.
 router.get("/director", getDirectorNotices);
 
-// Get notices created by the logged-in supervisor
+// Get notices created by the logged-in supervisor.
 router.get("/", getMyNotices);
 
-// Create a notice for selected groups
+// Create a notice for selected groups.
 router.post("/", createNotice);
 
 module.exports = router;

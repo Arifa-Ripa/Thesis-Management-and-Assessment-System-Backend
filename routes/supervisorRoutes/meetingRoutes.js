@@ -6,39 +6,27 @@ const {
     getAssignedGroups,
     getMeetings,
     createMeeting,
-    cancelMeeting,
+    cancelMeeting
 } = require("../../controllers/teacherControllers/meetingController");
 
 const {
     authenticateToken,
+    requireTeacherPortal
 } = require("../../middleware/authMiddleware");
 
-// Get groups assigned to the logged-in supervisor/co-supervisor
-router.get(
-    "/groups",
-    authenticateToken,
-    getAssignedGroups
-);
+router.use(authenticateToken);
+router.use(requireTeacherPortal);
 
-// Get all shared meetings
-router.get(
-    "/",
-    authenticateToken,
-    getMeetings
-);
+// Get groups assigned to the logged-in supervisor/co-supervisor.
+router.get("/groups", getAssignedGroups);
 
-// Schedule a meeting
-router.post(
-    "/",
-    authenticateToken,
-    createMeeting
-);
+// Get meetings.
+router.get("/", getMeetings);
 
-// Cancel a meeting
-router.patch(
-    "/:meetingId/cancel",
-    authenticateToken,
-    cancelMeeting
-);
+// Schedule a meeting.
+router.post("/", createMeeting);
+
+// Cancel a meeting.
+router.patch("/:meetingId/cancel", cancelMeeting);
 
 module.exports = router;

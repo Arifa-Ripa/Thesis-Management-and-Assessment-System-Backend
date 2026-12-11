@@ -5,17 +5,24 @@ const bcrypt = require("bcryptjs");
 const PASSWORD_ROUNDS = 12;
 
 // Check that the logged-in account is a teacher.
+
 function isTeacher(req, res) {
-  if (req.user.account_type !== "teacher") {
-    res.status(403).json({
-      message: "Access denied. Teacher account required.",
-    });
+    const accountType = req.user?.account_type;
 
-    return false;
-  }
+    if (
+        !["teacher", "director"].includes(accountType) ||
+        !req.teacher?.teacher_id
+    ) {
+        res.status(403).json({
+            message: "Access denied. Teacher Portal access required."
+        });
 
-  return true;
+        return false;
+    }
+
+    return true;
 }
+
 
 
 // GET SUPERVISOR PROFILE
@@ -37,7 +44,7 @@ async function getSupervisorProfile(req, res) {
        INNER JOIN teachers t
           ON t.user_id = u.user_id
        WHERE u.user_id = $1
-         AND u.account_type = 'teacher'
+        
          AND u.is_active = TRUE`,
       [req.user.user_id]
     );
@@ -104,7 +111,7 @@ async function updateSupervisorProfile(req, res) {
           phone = $3,
           updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $4
-         AND account_type = 'teacher'
+         
          AND is_active = TRUE
        RETURNING user_id, full_name AS name, email, phone`,
       [cleanName, cleanEmail, cleanPhone, req.user.user_id]
@@ -178,7 +185,7 @@ async function changeSupervisorPassword(req, res) {
       `SELECT password_hash
        FROM user_accounts
        WHERE user_id = $1
-         AND account_type = 'teacher'
+         
          AND is_active = TRUE`,
       [req.user.user_id]
     );

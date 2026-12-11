@@ -1,18 +1,20 @@
+
 const express = require("express");
+const router = express.Router();
 
 const {
-  authenticateToken,
+    authenticateToken,
+    requireTeacherPortal
 } = require("../../middleware/authMiddleware");
 
 const {
-  getEvaluationSessions,
-  getEvaluationStudents,
-  saveEvaluations,
+    getEvaluationSessions,
+    getEvaluationStudents,
+    saveEvaluations
 } = require("../../controllers/teacherControllers/evaluationController");
 
-const router = express.Router();
-
 router.use(authenticateToken);
+router.use(requireTeacherPortal);
 
 router.get("/sessions", getEvaluationSessions);
 router.get("/", getEvaluationStudents);
