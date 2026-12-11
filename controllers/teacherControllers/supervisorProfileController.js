@@ -218,7 +218,7 @@ async function changeSupervisorPassword(req, res) {
           password_hash = $1,
           updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $2
-         AND account_type = 'teacher'
+         
          AND is_active = TRUE`,
       [hashedPassword, req.user.user_id]
     );
