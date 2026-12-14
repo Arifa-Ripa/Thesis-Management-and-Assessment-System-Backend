@@ -53,6 +53,7 @@ const evaluationRoutes = require("./routes/supervisorRoutes/evaluationRoutes");
 const supervisorMeetingRoutes = require("./routes/supervisorRoutes/meetingRoutes");
 const supervisorNoticeRoutes = require("./routes/supervisorRoutes/noticeRoutes");
 const resultArchiveRoutes = require("./routes/directorRoutes/resultArchiveRoutes");
+const thesisProposalRoutes = require("./routes/supervisorRoutes/thesisProposalRoutes");
 
 // ==========================================
 // APP CONFIGURATION
@@ -113,6 +114,7 @@ app.use("/api/supervisor", groupsRoutes);
 app.use("/api/supervisor/meetings", supervisorMeetingRoutes);
 app.use("/api/supervisor/evaluations", evaluationRoutes);
 app.use("/api/supervisor/notices", supervisorNoticeRoutes);
+app.use("/api/teacher/thesis-proposals", thesisProposalRoutes);
 
 // ==========================================
 // TEACHER API ROUTES
