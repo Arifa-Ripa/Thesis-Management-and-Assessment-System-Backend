@@ -45,17 +45,17 @@ const getSessions = async (req, res) => {
 const getTeachers = async (req, res) => {
     try {
         const result = await pool.query(`
-            SELECT
-                t.teacher_id,
-                u.full_name
-            FROM teachers t
-            INNER JOIN user_accounts u
-                ON u.user_id = t.user_id
-            WHERE
-                u.account_type = 'teacher'
-                AND u.is_active = TRUE
-            ORDER BY u.full_name ASC
-        `);
+    SELECT
+        t.teacher_id,
+        u.full_name
+    FROM teachers t
+    INNER JOIN user_accounts u
+        ON u.user_id = t.user_id
+    WHERE
+        u.account_type IN ('teacher', 'director')
+        AND u.is_active = TRUE
+    ORDER BY u.full_name ASC
+`);
 
         return res.status(200).json({
             teachers: result.rows.map(row => ({
@@ -385,21 +385,18 @@ const updateProposal = async (req, res) => {
 
         if (decision === "Approved") {
             const teacherResult = await client.query(
-                `
-                SELECT t.teacher_id
-
-                FROM teachers t
-
-                INNER JOIN user_accounts u
-                    ON u.user_id = t.user_id
-
-                WHERE
-                    t.teacher_id = ANY($1::INTEGER[])
-                    AND u.account_type = 'teacher'
-                    AND u.is_active = TRUE
-                `,
-                [[supervisor, coSupervisor]]
-            );
+    `
+    SELECT t.teacher_id
+    FROM teachers t
+    INNER JOIN user_accounts u
+        ON u.user_id = t.user_id
+    WHERE
+        t.teacher_id = ANY($1::INTEGER[])
+        AND u.account_type IN ('teacher', 'director')
+        AND u.is_active = TRUE
+    `,
+    [[supervisor, coSupervisor]]
+);
 
             if (teacherResult.rowCount !== 2) {
                 await client.query("ROLLBACK");
