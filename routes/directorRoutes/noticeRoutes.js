@@ -1,37 +1,43 @@
+
 const express = require("express");
 const router = express.Router();
 
 const {
+    authenticateToken,
+    requireChairmanPortal
+} = require("../../middleware/authMiddleware");
+
+const {
     getAllNotices,
+    getChairmanSessions,
     createNotice,
     updateNotice,
     deleteNotice,
     getMyNotices
 } = require("../../controllers/directorControllers/noticeController");
 
-const {
-    authenticateToken
-} = require("../../middleware/authMiddleware");
+// Logged-in user notifications.
+// Keep this before Chairman-only middleware.
+router.get(
+    "/my",
+    authenticateToken,
+    getMyNotices
+);
 
-const requireDirector = (req, res, next) => {
-    if (req.user.account_type !== "director") {
-        return res.status(403).json({
-            message: "Access denied. Director only."
-        });
-    }
-
-    next();
-};
-
-// Recipients can view their own notices
-router.get("/my", authenticateToken, getMyNotices);
-
-// Only Director can manage notices
-router.use(authenticateToken, requireDirector);
+// Chairman-only routes.
+router.use(authenticateToken, requireChairmanPortal);
 
 router.get("/", getAllNotices);
+
+router.get(
+    "/chairman-sessions",
+    getChairmanSessions
+);
+
 router.post("/", createNotice);
+
 router.put("/:noticeId", updateNotice);
+
 router.delete("/:noticeId", deleteNotice);
 
 module.exports = router;

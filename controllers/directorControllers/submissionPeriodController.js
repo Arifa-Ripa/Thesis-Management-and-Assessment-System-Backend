@@ -1,31 +1,100 @@
 
 const pool = require("../../db");
 
+// =====================================================
+// HELPER: GET SESSIONS ACCESSIBLE TO THE CURRENT USER
+//
+// Director and Teacher:
+// Only sessions where the user is appointed Chairman.
+// No automatic access to all sessions.
+// =====================================================
+
+const getAccessibleSessions = async (req) => {
+    const result = await pool.query(
+        `
+        SELECT DISTINCT
+            a.session_id,
+            a.session_name
+        FROM teachers t
+        INNER JOIN thesis_committees tc
+            ON tc.chairman_teacher_id = t.teacher_id
+        INNER JOIN academic_sessions a
+            ON a.session_id = tc.academic_session_id
+        WHERE t.user_id = $1
+          AND t.teacher_category = 'faculty'
+        ORDER BY a.session_name DESC
+        `,
+        [req.user.user_id]
+    );
+
+    return result.rows;
+};
+
+
+// =====================================================
+// HELPER: CHECK ACCESS TO A PARTICULAR SESSION
+// =====================================================
+
+const hasSessionAccess = async (req, sessionName) => {
+    const accessibleSessions = await getAccessibleSessions(req);
+
+    return accessibleSessions.some(
+        (session) => session.session_name === sessionName
+    );
+};
+
+
+// =====================================================
+// GET /api/submission-periods/sessions
+// Return only sessions where the user is Chairman.
+// =====================================================
 
 const listAvailableSessions = async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT session_name AS session
-      FROM academic_sessions
-      ORDER BY
-        CAST(SPLIT_PART(session_name, '-', 1) AS INTEGER) DESC,
-        session_name DESC
-    `);
+    try {
+        const accessibleSessions = await getAccessibleSessions(req);
 
-    res.status(200).json(result.rows);
-  } catch (error) {
-    console.error("Error fetching academic sessions:", error);
+        const sessions = accessibleSessions
+            .map((session) => ({
+                session: session.session_name
+            }))
+            .sort((a, b) => {
+                const yearA = parseInt(a.session.split("-")[0], 10);
+                const yearB = parseInt(b.session.split("-")[0], 10);
 
-    res.status(500).json({
-      message: "Failed to fetch academic sessions",
-      error: error.message
-    });
-  }
+                return yearB - yearA ||
+                    b.session.localeCompare(a.session);
+            });
+
+        return res.status(200).json(sessions);
+
+    } catch (error) {
+        console.error(
+            "Error fetching accessible academic sessions:",
+            error
+        );
+
+        return res.status(500).json({
+            message: "Failed to fetch academic sessions."
+        });
+    }
 };
+
+
+// =====================================================
+// GET /api/submission-periods
+// Return submission periods only for appointed sessions.
+// =====================================================
 
 const getSubmissionPeriods = async (req, res) => {
     try {
-        const result = await pool.query(`
+        const accessibleSessions = await getAccessibleSessions(req);
+
+        const sessionNames = accessibleSessions.map(
+            (session) => session.session_name
+        );
+
+        const result = await pool.query(
+            `
             SELECT
                 id,
                 session,
@@ -36,20 +105,30 @@ const getSubmissionPeriods = async (req, res) => {
                 TO_CHAR(end_date, 'YYYY-MM-DD') AS "endDate",
                 created_at AS "createdAt"
             FROM submission_periods
+            WHERE session = ANY($1::text[])
             ORDER BY id DESC
-        `);
+            `,
+            [sessionNames]
+        );
 
-        res.status(200).json(result.rows);
+        return res.status(200).json(result.rows);
+
     } catch (error) {
         console.error("Fetch submission periods error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to fetch submission periods."
         });
     }
 };
 
+
+// =====================================================
 // POST /api/submission-periods
-// Create a period or reopen/update the same session + type.
+// Create, update, or reopen a submission period.
+// Only for appointed Chairman sessions.
+// =====================================================
+
 const openSubmissionPeriod = async (req, res) => {
     try {
         const {
@@ -60,6 +139,7 @@ const openSubmissionPeriod = async (req, res) => {
             endDate
         } = req.body;
 
+        // Validate required fields.
         if (
             typeof session !== "string" ||
             !session.trim() ||
@@ -69,11 +149,13 @@ const openSubmissionPeriod = async (req, res) => {
             !endDate
         ) {
             return res.status(400).json({
-                message:
-                    "Session, type, start date, and end date are required."
+                message: "Session, type, start date, and end date are required."
             });
         }
 
+        const selectedSession = session.trim();
+
+        // Validate date format and actual date values.
         const isValidDate = (value) => {
             if (
                 typeof value !== "string" ||
@@ -83,13 +165,17 @@ const openSubmissionPeriod = async (req, res) => {
             }
 
             const date = new Date(`${value}T00:00:00Z`);
+
             return (
                 !Number.isNaN(date.getTime()) &&
                 date.toISOString().slice(0, 10) === value
             );
         };
 
-        if (!isValidDate(startDate) || !isValidDate(endDate)) {
+        if (
+            !isValidDate(startDate) ||
+            !isValidDate(endDate)
+        ) {
             return res.status(400).json({
                 message: "Please provide valid dates."
             });
@@ -101,18 +187,35 @@ const openSubmissionPeriod = async (req, res) => {
             });
         }
 
-        // Only allow sessions that exist in academic_sessions.
+        // Verify that the academic session exists.
         const sessionResult = await pool.query(
-            `SELECT session_id FROM academic_sessions WHERE session_name = $1`,
-            [session.trim()]
+            `
+            SELECT session_id
+            FROM academic_sessions
+            WHERE session_name = $1
+            `,
+            [selectedSession]
         );
 
-        if (sessionResult.rows.length === 0) {
+        if (sessionResult.rowCount === 0) {
             return res.status(400).json({
                 message: "The selected academic session does not exist."
             });
         }
 
+        // Verify Chairman appointment for this session.
+        const allowed = await hasSessionAccess(
+            req,
+            selectedSession
+        );
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "You are not appointed as Chairman for this academic session."
+            });
+        }
+
+        // Create, update, or reopen the submission period.
         const result = await pool.query(
             `
             INSERT INTO submission_periods (
@@ -145,67 +248,116 @@ const openSubmissionPeriod = async (req, res) => {
                 created_at AS "createdAt"
             `,
             [
-                session.trim(),
+                selectedSession,
                 type.trim(),
-                typeof description === "string" ? description.trim() : "",
+                typeof description === "string"
+                    ? description.trim()
+                    : "",
                 startDate,
                 endDate,
                 req.user?.user_id || req.user?.id || null
             ]
         );
 
-        res.status(201).json({
+        return res.status(201).json({
             message: "Submission period opened successfully.",
             submissionPeriod: result.rows[0]
         });
+
     } catch (error) {
         console.error("Open submission period error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             message: "Failed to open submission period."
         });
     }
 };
 
+
+// =====================================================
 // PATCH /api/submission-periods/:id/close
+// Close a submission period.
+// Only for appointed Chairman sessions.
+// =====================================================
+
 const closeSubmissionPeriod = async (req, res) => {
     try {
         const { id } = req.params;
 
+        // Validate submission period ID.
         if (!/^\d+$/.test(id)) {
             return res.status(400).json({
                 message: "Invalid submission period ID."
             });
         }
 
-        const result = await pool.query(
+        // Find the submission period.
+        const periodResult = await pool.query(
             `
-            UPDATE submission_periods
-            SET status = FALSE,
-                updated_at = CURRENT_TIMESTAMP
+            SELECT
+                id,
+                session
+            FROM submission_periods
             WHERE id = $1
-            RETURNING id, session, type, status
             `,
             [Number(id)]
         );
 
-        if (result.rows.length === 0) {
+        if (periodResult.rowCount === 0) {
             return res.status(404).json({
                 message: "Submission period not found."
             });
         }
 
-        res.status(200).json({
+        const period = periodResult.rows[0];
+
+        // Verify Chairman appointment for this period's session.
+        const allowed = await hasSessionAccess(
+            req,
+            period.session
+        );
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "You are not appointed as Chairman for this academic session."
+            });
+        }
+
+        // Close the submission period.
+        const result = await pool.query(
+            `
+            UPDATE submission_periods
+            SET
+                status = FALSE,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+            RETURNING
+                id,
+                session,
+                type,
+                status
+            `,
+            [Number(id)]
+        );
+
+        return res.status(200).json({
             message: "Submission period closed successfully.",
             submissionPeriod: result.rows[0]
         });
+
     } catch (error) {
         console.error("Close submission period error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to close submission period."
         });
     }
 };
+
+
+// =====================================================
+// EXPORTS
+// =====================================================
 
 module.exports = {
     listAvailableSessions,

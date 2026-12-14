@@ -21,7 +21,7 @@ const enrollmentRoutes = require("./routes/adminRoutes/enrollmentRoutes");
 // DIRECTOR ROUTES
 // ==========================================
 
-const committeeRoutes = require("./routes/directorRoutes/committeeRoutes");
+const committeeRoutes = require("./routes/adminRoutes/committeeRoutes");
 const submissionPeriodRoutes = require("./routes/directorRoutes/submissionPeriodRoutes");
 const proposalRoutes = require("./routes/directorRoutes/proposalRoutes");
 const directorProfileRoutes = require("./routes/directorRoutes/profileRoutes");

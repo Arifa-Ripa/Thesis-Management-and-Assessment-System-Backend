@@ -1,12 +1,110 @@
 
 const pool = require("../../db");
 
+// =====================================================
+// HELPER: GET SESSIONS WHERE CURRENT USER IS CHAIRMAN
+// Applies equally to Teacher and Director accounts.
+// =====================================================
+
+const getAccessibleSessions = async (userId) => {
+    const result = await pool.query(
+        `
+        SELECT DISTINCT
+            a.session_id,
+            a.session_name
+        FROM teachers t
+        INNER JOIN thesis_committees tc
+            ON tc.chairman_teacher_id = t.teacher_id
+        INNER JOIN academic_sessions a
+            ON a.session_id = tc.academic_session_id
+        WHERE t.user_id = $1
+          AND t.teacher_category = 'faculty'
+        ORDER BY a.session_name DESC
+        `,
+        [userId]
+    );
+
+    return result.rows;
+};
+
+
+// =====================================================
+// HELPER: CHECK ACCESS TO A SESSION
+// =====================================================
+
+const hasSessionAccess = async (userId, sessionId) => {
+    const result = await pool.query(
+        `
+        SELECT EXISTS (
+            SELECT 1
+            FROM teachers t
+            INNER JOIN thesis_committees tc
+                ON tc.chairman_teacher_id = t.teacher_id
+            WHERE t.user_id = $1
+              AND t.teacher_category = 'faculty'
+              AND tc.academic_session_id = $2
+        ) AS has_access
+        `,
+        [userId, sessionId]
+    );
+
+    return result.rows[0].has_access;
+};
+
+
+// =====================================================
+// HELPER: VERIFY NOTICE SESSION ACCESS
+// =====================================================
+
+const verifyNoticeSessionAccess = async (userId, sessionId) => {
+    if (!sessionId) {
+        return false;
+    }
+
+    return hasSessionAccess(userId, sessionId);
+};
+
+
+// =========================================
+// GET CHAIRMAN'S ACCESSIBLE SESSIONS
+// Used to populate Create/Edit Notice session dropdown.
+// =========================================
+
+const getChairmanSessions = async (req, res) => {
+    try {
+        const userId = req.user.user_id;
+
+        const sessions = await getAccessibleSessions(userId);
+
+        return res.status(200).json(sessions);
+
+    } catch (error) {
+        console.error("Get Chairman sessions error:", error);
+
+        return res.status(500).json({
+            message: "Failed to fetch available sessions."
+        });
+    }
+};
+
+
 // =========================================
 // GET ALL NOTICES
+// Only notices for appointed Chairman sessions.
 // =========================================
+
 const getAllNotices = async (req, res) => {
     try {
-        const result = await pool.query(`
+        const accessibleSessions = await getAccessibleSessions(
+            req.user.user_id
+        );
+
+        const sessionIds = accessibleSessions.map(
+            (session) => session.session_id
+        );
+
+        const result = await pool.query(
+            `
             SELECT
                 n.notice_id,
                 n.title,
@@ -17,16 +115,20 @@ const getAllNotices = async (req, res) => {
                 n.created_at,
                 n.updated_at
             FROM notices n
-            LEFT JOIN academic_sessions a
+            INNER JOIN academic_sessions a
                 ON n.thesis_session_id = a.session_id
+            WHERE n.thesis_session_id = ANY($1::integer[])
             ORDER BY n.created_at DESC
-        `);
+            `,
+            [sessionIds]
+        );
 
-        res.status(200).json(result.rows);
+        return res.status(200).json(result.rows);
 
     } catch (error) {
         console.error("Get notices error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to fetch notices."
         });
     }
@@ -35,7 +137,9 @@ const getAllNotices = async (req, res) => {
 
 // =========================================
 // CREATE NOTICE
+// Only for appointed Chairman sessions.
 // =========================================
+
 const createNotice = async (req, res) => {
     try {
         const {
@@ -46,7 +150,6 @@ const createNotice = async (req, res) => {
         } = req.body;
 
         const allowedAudiences = [
-            "All Users",
             "Thesis Committee Members",
             "Students"
         ];
@@ -57,47 +160,52 @@ const createNotice = async (req, res) => {
             !allowedAudiences.includes(audience)
         ) {
             return res.status(400).json({
-                message: "Please provide valid notice information."
+                message: "Please provide valid notice information. Chairman notices must target a specific session."
             });
         }
 
-        let thesisSessionId = null;
+        const parsedSessionId = Number(session_id);
 
-        if (audience !== "All Users") {
-            const parsedSessionId = Number(session_id);
-
-            if (
-                !Number.isInteger(parsedSessionId) ||
-                parsedSessionId <= 0
-            ) {
-                return res.status(400).json({
-                    message: "Please select a valid thesis session."
-                });
-            }
-
-            const sessionResult = await pool.query(
-                `SELECT session_id
-                 FROM academic_sessions
-                 WHERE session_id = $1`,
-                [parsedSessionId]
-            );
-
-            if (sessionResult.rows.length === 0) {
-                return res.status(400).json({
-                    message: "Selected thesis session does not exist."
-                });
-            }
-
-            thesisSessionId = parsedSessionId;
-
-        } else if (session_id) {
+        if (
+            !Number.isInteger(parsedSessionId) ||
+            parsedSessionId <= 0
+        ) {
             return res.status(400).json({
-                message: "All Users notices must not have a thesis session."
+                message: "Please select a valid thesis session."
+            });
+        }
+
+        // Verify that the session exists.
+        const sessionResult = await pool.query(
+            `
+            SELECT session_id
+            FROM academic_sessions
+            WHERE session_id = $1
+            `,
+            [parsedSessionId]
+        );
+
+        if (sessionResult.rowCount === 0) {
+            return res.status(400).json({
+                message: "Selected thesis session does not exist."
+            });
+        }
+
+        // Verify Chairman appointment for this session.
+        const allowed = await verifyNoticeSessionAccess(
+            req.user.user_id,
+            parsedSessionId
+        );
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "You are not appointed as Chairman for this academic session."
             });
         }
 
         const result = await pool.query(
-            `INSERT INTO notices (
+            `
+            INSERT INTO notices (
                 title,
                 description,
                 audience_category,
@@ -105,24 +213,26 @@ const createNotice = async (req, res) => {
                 created_by_user_id
             )
             VALUES ($1, $2, $3, $4, $5)
-            RETURNING *`,
+            RETURNING *
+            `,
             [
                 title.trim(),
                 description.trim(),
                 audience,
-                thesisSessionId,
+                parsedSessionId,
                 req.user.user_id
             ]
         );
 
-        res.status(201).json({
+        return res.status(201).json({
             message: "Notice created successfully.",
             notice: result.rows[0]
         });
 
     } catch (error) {
         console.error("Create notice error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to create notice."
         });
     }
@@ -131,7 +241,9 @@ const createNotice = async (req, res) => {
 
 // =========================================
 // UPDATE NOTICE
+// Only notices belonging to appointed sessions.
 // =========================================
+
 const updateNotice = async (req, res) => {
     try {
         const { noticeId } = req.params;
@@ -143,8 +255,13 @@ const updateNotice = async (req, res) => {
             session_id
         } = req.body;
 
+        if (!/^\d+$/.test(noticeId)) {
+            return res.status(400).json({
+                message: "Invalid notice ID."
+            });
+        }
+
         const allowedAudiences = [
-            "All Users",
             "Thesis Committee Members",
             "Students"
         ];
@@ -155,78 +272,96 @@ const updateNotice = async (req, res) => {
             !allowedAudiences.includes(audience)
         ) {
             return res.status(400).json({
-                message: "Please provide valid notice information."
+                message: "Please provide valid notice information. Chairman notices must target a specific session."
             });
         }
 
-        let thesisSessionId = null;
-
-        if (audience !== "All Users") {
-            const parsedSessionId = Number(session_id);
-
-            if (
-                !Number.isInteger(parsedSessionId) ||
-                parsedSessionId <= 0
-            ) {
-                return res.status(400).json({
-                    message: "Please select a valid thesis session."
-                });
-            }
-
-            const sessionResult = await pool.query(
-                `SELECT session_id
-                 FROM academic_sessions
-                 WHERE session_id = $1`,
-                [parsedSessionId]
-            );
-
-            if (sessionResult.rows.length === 0) {
-                return res.status(400).json({
-                    message: "Selected thesis session does not exist."
-                });
-            }
-
-            thesisSessionId = parsedSessionId;
-
-        } else if (session_id) {
-            return res.status(400).json({
-                message: "All Users notices must not have a thesis session."
-            });
-        }
-
-        const result = await pool.query(
-            `UPDATE notices
-             SET
-                title = $1,
-                description = $2,
-                audience_category = $3,
-                thesis_session_id = $4,
-                updated_at = CURRENT_TIMESTAMP
-             WHERE notice_id = $5
-             RETURNING *`,
-            [
-                title.trim(),
-                description.trim(),
-                audience,
-                thesisSessionId,
-                noticeId
-            ]
+        // Find the existing notice.
+        const existingNotice = await pool.query(
+            `
+            SELECT
+                notice_id,
+                thesis_session_id
+            FROM notices
+            WHERE notice_id = $1
+            `,
+            [Number(noticeId)]
         );
 
-        if (result.rows.length === 0) {
+        if (existingNotice.rowCount === 0) {
             return res.status(404).json({
                 message: "Notice not found."
             });
         }
 
-        res.status(200).json({
+        // Verify access to the existing notice's session.
+        const existingSessionId =
+            existingNotice.rows[0].thesis_session_id;
+
+        const existingAccess = await verifyNoticeSessionAccess(
+            req.user.user_id,
+            existingSessionId
+        );
+
+        if (!existingAccess) {
+            return res.status(403).json({
+                message: "You are not authorized to update this notice."
+            });
+        }
+
+        const parsedSessionId = Number(session_id);
+
+        if (
+            !Number.isInteger(parsedSessionId) ||
+            parsedSessionId <= 0
+        ) {
+            return res.status(400).json({
+                message: "Please select a valid thesis session."
+            });
+        }
+
+        // Verify access to the new session as well.
+        const newSessionAccess = await verifyNoticeSessionAccess(
+            req.user.user_id,
+            parsedSessionId
+        );
+
+        if (!newSessionAccess) {
+            return res.status(403).json({
+                message: "You are not appointed as Chairman for the selected academic session."
+            });
+        }
+
+        const result = await pool.query(
+            `
+            UPDATE notices
+            SET
+                title = $1,
+                description = $2,
+                audience_category = $3,
+                thesis_session_id = $4,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE notice_id = $5
+            RETURNING *
+            `,
+            [
+                title.trim(),
+                description.trim(),
+                audience,
+                parsedSessionId,
+                Number(noticeId)
+            ]
+        );
+
+        return res.status(200).json({
             message: "Notice updated successfully.",
             notice: result.rows[0]
         });
 
     } catch (error) {
         console.error("Update notice error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to update notice."
         });
     }
@@ -235,31 +370,68 @@ const updateNotice = async (req, res) => {
 
 // =========================================
 // DELETE NOTICE
+// Only notices belonging to appointed sessions.
 // =========================================
+
 const deleteNotice = async (req, res) => {
     try {
         const { noticeId } = req.params;
 
-        const result = await pool.query(
-            `DELETE FROM notices
-             WHERE notice_id = $1
-             RETURNING notice_id`,
-            [noticeId]
+        if (!/^\d+$/.test(noticeId)) {
+            return res.status(400).json({
+                message: "Invalid notice ID."
+            });
+        }
+
+        // Find the notice and its session.
+        const existingNotice = await pool.query(
+            `
+            SELECT
+                notice_id,
+                thesis_session_id
+            FROM notices
+            WHERE notice_id = $1
+            `,
+            [Number(noticeId)]
         );
 
-        if (result.rows.length === 0) {
+        if (existingNotice.rowCount === 0) {
             return res.status(404).json({
                 message: "Notice not found."
             });
         }
 
-        res.status(200).json({
+        const sessionId =
+            existingNotice.rows[0].thesis_session_id;
+
+        // Verify Chairman appointment.
+        const allowed = await verifyNoticeSessionAccess(
+            req.user.user_id,
+            sessionId
+        );
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "You are not authorized to delete this notice."
+            });
+        }
+
+        await pool.query(
+            `
+            DELETE FROM notices
+            WHERE notice_id = $1
+            `,
+            [Number(noticeId)]
+        );
+
+        return res.status(200).json({
             message: "Notice deleted successfully."
         });
 
     } catch (error) {
         console.error("Delete notice error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to delete notice."
         });
     }
@@ -268,7 +440,10 @@ const deleteNotice = async (req, res) => {
 
 // =========================================
 // GET NOTICES FOR LOGGED-IN USER
+// Existing recipient-based notification logic.
+// This does not grant notice-management access.
 // =========================================
+
 const getMyNotices = async (req, res) => {
     try {
         const userId = req.user.user_id;
@@ -282,7 +457,7 @@ const getMyNotices = async (req, res) => {
                 JOIN thesis_enrollments te
                     ON te.student_id = s.student_id
                 WHERE s.user_id = $1
-                  AND te.status <> 'Withdrawn'
+                  AND LOWER(COALESCE(te.status, '')) <> 'withdrawn'
             ),
 
             current_teacher AS (
@@ -384,19 +559,25 @@ const getMyNotices = async (req, res) => {
             [userId]
         );
 
-        res.status(200).json(result.rows);
+        return res.status(200).json(result.rows);
 
     } catch (error) {
         console.error("Get my notices error:", error);
-        res.status(500).json({
+
+        return res.status(500).json({
             message: "Failed to fetch your notices."
         });
     }
 };
 
 
+// =========================================
+// EXPORTS
+// =========================================
+
 module.exports = {
     getAllNotices,
+    getChairmanSessions,
     createNotice,
     updateNotice,
     deleteNotice,

@@ -4,7 +4,7 @@ const router = express.Router();
 
 const {
   authenticateToken,
-  requireDirector,
+  requireChairmanPortal,
 } = require("../../middleware/authMiddleware");
 
 const {
@@ -12,10 +12,13 @@ const {
   getDirectorResults,
 } = require("../../controllers/directorControllers/resultsController");
 
-router.use(authenticateToken, requireDirector);
+// Director and appointed faculty Chairman can access results.
+router.use(authenticateToken, requireChairmanPortal);
 
+// Get available academic sessions
 router.get("/sessions", getResultSessions);
 
+// Get results for a selected academic session
 router.get("/:sessionId", getDirectorResults);
 
 module.exports = router;

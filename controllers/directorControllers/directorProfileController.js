@@ -4,63 +4,81 @@ const pool = require("../../db");
 
 const PASSWORD_ROUNDS = 12;
 
-// GET DIRECTOR PROFILE
+// Shared authorization condition:
+// 1. Director accounts are allowed.
+// 2. Teacher accounts are allowed only if they are faculty
+//    and appointed as a thesis committee chairman.
+const AUTHORIZED_ACCOUNT_CONDITION = `
+    (
+        ua.account_type = 'director'
+        OR (
+            ua.account_type = 'teacher'
+            AND EXISTS (
+                SELECT 1
+                FROM teachers t
+                JOIN thesis_committees tc
+                    ON tc.chairman_teacher_id = t.teacher_id
+                WHERE t.user_id = ua.user_id
+                  AND t.teacher_category = 'faculty'
+            )
+        )
+    )
+`;
+
+// GET AUTHORIZED PROFILE
 async function getDirectorProfile(req, res) {
     try {
-        if (req.user.account_type !== "director") {
-            return res.status(403).json({
-                message: "Only the Director can access this profile."
-            });
-        }
-
         const result = await pool.query(
             `SELECT
-                user_id AS id,
-                full_name AS name,
-                email,
-                phone,
-                account_type AS "accountType"
-             FROM user_accounts
-             WHERE user_id = $1
-               AND account_type = 'director'
-               AND is_active = TRUE`,
+                ua.user_id AS id,
+                ua.full_name AS name,
+                ua.email,
+                ua.phone,
+                ua.account_type AS "accountType",
+                COALESCE(
+                    (
+                        SELECT NULLIF(t.department, '')
+                        FROM teachers t
+                        WHERE t.user_id = ua.user_id
+                        LIMIT 1
+                    ),
+                    'Software Engineering'
+                ) AS department,
+                CASE
+                    WHEN ua.account_type = 'director' THEN 'Director'
+                    ELSE 'Chairman'
+                END AS role
+             FROM user_accounts ua
+             WHERE ua.user_id = $1
+               AND ua.is_active = TRUE
+               AND ${AUTHORIZED_ACCOUNT_CONDITION}`,
             [req.user.user_id]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "Director profile not found."
+            return res.status(403).json({
+                message: "You are not authorized to access this profile."
             });
         }
 
         return res.status(200).json({
             message: "Profile retrieved successfully.",
-            profile: {
-                ...result.rows[0],
-                department: "Software Engineering",
-                role: "Director"
-            }
+            profile: result.rows[0]
         });
 
     } catch (error) {
-        console.error("Get director profile error:", error);
+        console.error("Get profile error:", error);
 
         return res.status(500).json({
-            message: "Failed to retrieve director profile."
+            message: "Failed to retrieve profile."
         });
     }
 }
 
 
-// UPDATE DIRECTOR PROFILE
+// UPDATE AUTHORIZED PROFILE
 async function updateDirectorProfile(req, res) {
     try {
-        if (req.user.account_type !== "director") {
-            return res.status(403).json({
-                message: "Only the Director can update this profile."
-            });
-        }
-
         const { name, email, phone } = req.body;
 
         if (
@@ -88,7 +106,23 @@ async function updateDirectorProfile(req, res) {
             });
         }
 
-        const result = await pool.query(
+        // Verify that this account is authorized.
+        const authorizedAccount = await pool.query(
+            `SELECT ua.user_id
+             FROM user_accounts ua
+             WHERE ua.user_id = $1
+               AND ua.is_active = TRUE
+               AND ${AUTHORIZED_ACCOUNT_CONDITION}`,
+            [req.user.user_id]
+        );
+
+        if (authorizedAccount.rows.length === 0) {
+            return res.status(403).json({
+                message: "You are not authorized to update this profile."
+            });
+        }
+
+        await pool.query(
             `UPDATE user_accounts
              SET
                 full_name = $1,
@@ -96,14 +130,7 @@ async function updateDirectorProfile(req, res) {
                 phone = $3,
                 updated_at = CURRENT_TIMESTAMP
              WHERE user_id = $4
-               AND account_type = 'director'
-               AND is_active = TRUE
-             RETURNING
-                user_id AS id,
-                full_name AS name,
-                email,
-                phone,
-                account_type AS "accountType"`,
+               AND is_active = TRUE`,
             [
                 cleanName,
                 cleanEmail,
@@ -112,19 +139,35 @@ async function updateDirectorProfile(req, res) {
             ]
         );
 
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "Director account not found."
-            });
-        }
+        // Return the updated profile in the same format as GET.
+        const updatedProfile = await pool.query(
+            `SELECT
+                ua.user_id AS id,
+                ua.full_name AS name,
+                ua.email,
+                ua.phone,
+                ua.account_type AS "accountType",
+                COALESCE(
+                    (
+                        SELECT NULLIF(t.department, '')
+                        FROM teachers t
+                        WHERE t.user_id = ua.user_id
+                        LIMIT 1
+                    ),
+                    'Software Engineering'
+                ) AS department,
+                CASE
+                    WHEN ua.account_type = 'director' THEN 'Director'
+                    ELSE 'Chairman'
+                END AS role
+             FROM user_accounts ua
+             WHERE ua.user_id = $1`,
+            [req.user.user_id]
+        );
 
         return res.status(200).json({
             message: "Profile updated successfully.",
-            profile: {
-                ...result.rows[0],
-                department: "Software Engineering",
-                role: "Director"
-            }
+            profile: updatedProfile.rows[0]
         });
 
     } catch (error) {
@@ -134,24 +177,18 @@ async function updateDirectorProfile(req, res) {
             });
         }
 
-        console.error("Update director profile error:", error);
+        console.error("Update profile error:", error);
 
         return res.status(500).json({
-            message: "Failed to update director profile."
+            message: "Failed to update profile."
         });
     }
 }
 
 
-// CHANGE DIRECTOR PASSWORD
+// CHANGE AUTHORIZED ACCOUNT PASSWORD
 async function changeDirectorPassword(req, res) {
     try {
-        if (req.user.account_type !== "director") {
-            return res.status(403).json({
-                message: "Only the Director can change this password."
-            });
-        }
-
         const { current, newPassword, confirm } = req.body;
 
         if (
@@ -185,24 +222,24 @@ async function changeDirectorPassword(req, res) {
             });
         }
 
-        const result = await pool.query(
-            `SELECT password_hash
-             FROM user_accounts
-             WHERE user_id = $1
-               AND account_type = 'director'
-               AND is_active = TRUE`,
+        const accountResult = await pool.query(
+            `SELECT ua.password_hash
+             FROM user_accounts ua
+             WHERE ua.user_id = $1
+               AND ua.is_active = TRUE
+               AND ${AUTHORIZED_ACCOUNT_CONDITION}`,
             [req.user.user_id]
         );
 
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "Director account not found."
+        if (accountResult.rows.length === 0) {
+            return res.status(403).json({
+                message: "You are not authorized to change this password."
             });
         }
 
         const isCurrentPasswordCorrect = await bcrypt.compare(
             current,
-            result.rows[0].password_hash
+            accountResult.rows[0].password_hash
         );
 
         if (!isCurrentPasswordCorrect) {
@@ -223,7 +260,7 @@ async function changeDirectorPassword(req, res) {
                 password_changed = TRUE,
                 updated_at = CURRENT_TIMESTAMP
              WHERE user_id = $2
-               AND account_type = 'director'`,
+               AND is_active = TRUE`,
             [newPasswordHash, req.user.user_id]
         );
 
@@ -232,10 +269,10 @@ async function changeDirectorPassword(req, res) {
         });
 
     } catch (error) {
-        console.error("Change director password error:", error);
+        console.error("Change password error:", error);
 
         return res.status(500).json({
-            message: "Failed to change director password."
+            message: "Failed to change password."
         });
     }
 }

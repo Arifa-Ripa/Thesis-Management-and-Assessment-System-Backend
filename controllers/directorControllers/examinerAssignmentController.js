@@ -5,9 +5,8 @@ const MIN_EXAMINERS = 2;
 const MAX_EXAMINERS = 4;
 
 // =========================================
-// HELPER: GET DIRECTOR ID
+// HELPER: GET DIRECTOR / USER ID
 // =========================================
-
 
 function getDirectorId(req) {
     return (
@@ -19,6 +18,64 @@ function getDirectorId(req) {
     );
 }
 
+// =========================================
+// HELPER: GET ACCESSIBLE ACADEMIC SESSIONS
+// =========================================
+
+async function getAccessibleSessions(userId, db = pool) {
+    const result = await db.query(
+        `
+        SELECT DISTINCT
+            a.session_id,
+            a.session_name,
+            a.created_at
+        FROM teachers t
+
+        INNER JOIN thesis_committees tc
+            ON tc.chairman_teacher_id = t.teacher_id
+
+        INNER JOIN academic_sessions a
+            ON a.session_id = tc.academic_session_id
+
+        WHERE
+            t.user_id = $1
+            AND t.teacher_category = 'faculty'
+
+        ORDER BY
+            a.created_at DESC,
+            a.session_id DESC
+        `,
+        [userId]
+    );
+
+    return result.rows;
+}
+
+// =========================================
+// HELPER: CHECK SESSION ACCESS
+// =========================================
+
+async function hasSessionAccess(userId, sessionId, db = pool) {
+    const result = await db.query(
+        `
+        SELECT EXISTS (
+            SELECT 1
+            FROM teachers t
+
+            INNER JOIN thesis_committees tc
+                ON tc.chairman_teacher_id = t.teacher_id
+
+            WHERE
+                t.user_id = $1
+                AND t.teacher_category = 'faculty'
+                AND tc.academic_session_id = $2
+        ) AS has_access
+        `,
+        [userId, sessionId]
+    );
+
+    return result.rows[0].has_access;
+}
 
 // =========================================
 // HELPER: VALIDATE EXAMINER INPUT
@@ -97,23 +154,34 @@ function getExcludedTeacherIds(group) {
 
 const getExaminerAssignmentGroups = async (req, res) => {
     try {
-        // Get all academic sessions.
-        const sessionsResult = await pool.query(`
-            SELECT
-                session_id,
-                session_name,
-                created_at
-            FROM academic_sessions
-            ORDER BY created_at DESC, session_id DESC
-        `);
+        const directorId = getDirectorId(req);
 
-        const sessions = sessionsResult.rows;
+        if (!directorId) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication is required.",
+            });
+        }
+
+        // -------------------------------------
+        // GET ONLY CHAIRMAN-APPOINTED SESSIONS
+        // -------------------------------------
+
+        const sessions = await getAccessibleSessions(directorId);
+
+        const sessionIds = sessions.map(
+            (session) => session.session_id
+        );
 
         const currentSession =
             sessions.length > 0 ? sessions[0] : null;
 
-        // Get thesis groups with final submissions.
-        const groupsResult = await pool.query(`
+        // -------------------------------------
+        // GET GROUPS ONLY FROM ACCESSIBLE SESSIONS
+        // -------------------------------------
+
+        const groupsResult = await pool.query(
+            `
             SELECT
                 tg.group_id AS id,
                 tg.group_id,
@@ -149,10 +217,13 @@ const getExaminerAssignmentGroups = async (req, res) => {
                             ORDER BY eam.slot_number
                         )
                         FROM examiner_assignment_members eam
+
                         JOIN teachers examiner
                             ON examiner.teacher_id = eam.teacher_id
+
                         JOIN user_accounts examiner_user
                             ON examiner_user.user_id = examiner.user_id
+
                         WHERE eam.assignment_id = ea.assignment_id
                     ),
                     '[]'::json
@@ -190,14 +261,28 @@ const getExaminerAssignmentGroups = async (req, res) => {
             LEFT JOIN examiner_assignments ea
                 ON ea.group_id = tg.group_id
 
+            WHERE
+                ts.academic_session_id = ANY($1::integer[])
+
             ORDER BY
                 a.created_at DESC,
                 a.session_id DESC,
                 tg.group_name ASC
-        `);
+            `,
+            [sessionIds]
+        );
 
-        // Get ALL active teachers.
+        // -------------------------------------
+        // GET ALL ACTIVE TEACHERS
+        // -------------------------------------
+        //
+        // Any active teacher can be an examiner.
         // Committee membership is NOT required.
+        //
+        // Supervisors and co-supervisors are excluded
+        // separately when saving an assignment.
+        // -------------------------------------
+
         const teachersResult = await pool.query(`
             SELECT
                 t.teacher_id,
@@ -218,7 +303,10 @@ const getExaminerAssignmentGroups = async (req, res) => {
             ORDER BY u.full_name ASC
         `);
 
-        // Format groups for frontend.
+        // -------------------------------------
+        // FORMAT GROUPS FOR FRONTEND
+        // -------------------------------------
+
         const groups = groupsResult.rows.map((group) => ({
             id: group.id,
             groupId: group.group_id,
@@ -259,7 +347,10 @@ const getExaminerAssignmentGroups = async (req, res) => {
             examiners: group.examiners || [],
         }));
 
-        // Format teachers for frontend.
+        // -------------------------------------
+        // FORMAT TEACHERS FOR FRONTEND
+        // -------------------------------------
+
         const teachers = teachersResult.rows.map((teacher) => ({
             teacherId: teacher.teacher_id,
             name: teacher.full_name,
@@ -304,7 +395,10 @@ const saveExaminerAssignmentDraft = async (req, res) => {
 
         const directorId = getDirectorId(req);
 
-        // Validate group ID.
+        // -------------------------------------
+        // VALIDATE GROUP ID
+        // -------------------------------------
+
         if (!groupId || !String(groupId).trim()) {
             return res.status(400).json({
                 success: false,
@@ -312,15 +406,21 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             });
         }
 
-        // Validate director.
+        // -------------------------------------
+        // VALIDATE USER
+        // -------------------------------------
+
         if (!directorId) {
             return res.status(401).json({
                 success: false,
-                message: "Director authentication is required.",
+                message: "Authentication is required.",
             });
         }
 
-        // Validate examiner count and array.
+        // -------------------------------------
+        // VALIDATE EXAMINER COUNT AND ARRAY
+        // -------------------------------------
+
         const required = Number(requiredExaminers);
 
         const validationError = validateExaminerInput(
@@ -335,7 +435,10 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             });
         }
 
-        // Convert IDs to numbers.
+        // -------------------------------------
+        // CONVERT EXAMINER IDS TO NUMBERS
+        // -------------------------------------
+
         const examinerIds = examiners.map((id) => Number(id));
 
         if (
@@ -349,17 +452,22 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             });
         }
 
+        // -------------------------------------
+        // START TRANSACTION
+        // -------------------------------------
+
         await client.query("BEGIN");
         transactionStarted = true;
 
         // -------------------------------------
-        // GET GROUP AND ITS SUPERVISORS
+        // GET GROUP, SESSION AND SUPERVISORS
         // -------------------------------------
 
         const groupResult = await client.query(
             `
             SELECT
                 tg.group_id,
+                ts.academic_session_id,
 
                 COALESCE(
                     ts.supervisor_teacher_id,
@@ -399,6 +507,34 @@ const saveExaminerAssignmentDraft = async (req, res) => {
         const group = groupResult.rows[0];
 
         // -------------------------------------
+        // CHECK CHAIRMAN SESSION ACCESS
+        // -------------------------------------
+        //
+        // The user can assign examiners only if
+        // they are Chairman of this group's session.
+        //
+        // This check also protects against manually
+        // sending an unauthorized groupId.
+        // -------------------------------------
+
+        const sessionAccess = await hasSessionAccess(
+            directorId,
+            group.academic_session_id,
+            client
+        );
+
+        if (!sessionAccess) {
+            await client.query("ROLLBACK");
+            transactionStarted = false;
+
+            return res.status(403).json({
+                success: false,
+                message:
+                    "You are not authorized to assign examiners for this academic session.",
+            });
+        }
+
+        // -------------------------------------
         // EXCLUDE SUPERVISOR AND CO-SUPERVISOR
         // -------------------------------------
 
@@ -421,12 +557,8 @@ const saveExaminerAssignmentDraft = async (req, res) => {
         // VALIDATE SELECTED ACTIVE TEACHERS
         // -------------------------------------
         //
-        // IMPORTANT:
         // Any active teacher can be an examiner.
         // Committee membership is NOT required.
-        //
-        // Only check the teacher IDs selected by the director.
-        // Do not retrieve all teachers and compare their total count.
         // -------------------------------------
 
         const teachersResult = await client.query(
@@ -462,17 +594,11 @@ const saveExaminerAssignmentDraft = async (req, res) => {
         // CREATE OR UPDATE ASSIGNMENT
         // -------------------------------------
         //
-        // New assignment:
-        // assignment_status = Draft
+        // Preserving your existing SQL behavior:
+        // assignment_status = Finalized
         //
-        // Existing Draft:
-        // remains Draft
-        //
-        // Existing Finalized:
-        // remains Finalized
-        //
-        // This allows editing finalized assignments
-        // without changing their visibility/status.
+        // Existing finalized assignments remain
+        // finalized when updated.
         // -------------------------------------
 
         const assignmentResult = await client.query(
@@ -487,21 +613,21 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             )
 
             VALUES (
-    $1,
-    $2,
-    'Finalized',
-    $3,
-    NOW(),
-    NOW()
-)
+                $1,
+                $2,
+                'Finalized',
+                $3,
+                NOW(),
+                NOW()
+            )
 
-ON CONFLICT (group_id)
+            ON CONFLICT (group_id)
 
-DO UPDATE SET
-    required_examiners = EXCLUDED.required_examiners,
-    assignment_status = 'Finalized',
-    assigned_by = EXCLUDED.assigned_by,
-    updated_at = NOW()
+            DO UPDATE SET
+                required_examiners = EXCLUDED.required_examiners,
+                assignment_status = 'Finalized',
+                assigned_by = EXCLUDED.assigned_by,
+                updated_at = NOW()
 
             RETURNING
                 assignment_id,
@@ -551,7 +677,7 @@ DO UPDATE SET
         }
 
         // -------------------------------------
-        // COMMIT
+        // COMMIT TRANSACTION
         // -------------------------------------
 
         await client.query("COMMIT");
@@ -589,8 +715,6 @@ DO UPDATE SET
         client.release();
     }
 };
-
-
 
 // =========================================
 // EXPORTS
