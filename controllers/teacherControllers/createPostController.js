@@ -203,6 +203,12 @@ const getAssignedGroups = async (req, res) => {
 // GET /api/supervisor/posts
 // =========================================
 
+
+// =========================================
+// GET SUBMISSION POSTS
+// GET /api/supervisor/posts
+// =========================================
+
 const getSubmissionPosts = async (req, res) => {
   try {
     const userId = req.user.user_id;
@@ -276,8 +282,18 @@ const getSubmissionPosts = async (req, res) => {
                       ),
 
                       'thesis_title', proposal.thesis_title,
+
+                      -- Submission details
+                      'submission_id', gs.submission_id,
                       'submitted_at', gs.submitted_at,
-                      'document_link', gs.document_link
+                      'document_link', gs.document_link,
+
+                      -- Feedback details
+                      'feedback_id', sf.feedback_id,
+                      'feedback_text', sf.feedback_text,
+                      'feedback_by', feedback_owner.full_name,
+                      'feedback_created_at', sf.created_at,
+                      'feedback_updated_at', sf.updated_at
                   )
                   ORDER BY tg.group_name
               ) FILTER (WHERE tg.group_id IS NOT NULL),
@@ -311,6 +327,16 @@ const getSubmissionPosts = async (req, res) => {
           AND gs.group_id = spg.group_id
           AND gs.thesis_session_id = spg.thesis_session_id
 
+      -- Join feedback for each submitted draft
+      LEFT JOIN supervisor_submission_feedback sf
+          ON sf.submission_id = gs.submission_id
+
+      LEFT JOIN teachers feedback_teacher
+          ON feedback_teacher.teacher_id = sf.teacher_id
+
+      LEFT JOIN user_accounts feedback_owner
+          ON feedback_owner.user_id = feedback_teacher.user_id
+
       WHERE p.supervisor_teacher_id = $1
 
       GROUP BY p.post_id
@@ -331,6 +357,7 @@ const getSubmissionPosts = async (req, res) => {
     });
   }
 };
+
 
 // =========================================
 // CREATE SUBMISSION POST

@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -25,10 +24,21 @@ const requireStudent = (req, res, next) => {
 };
 
 
+// STUDENT DRAFT SUBMISSION ROUTES
 
-router.get("/", authenticateToken, requireStudent, getDraftPosts);
+router.get(
+  "/",
+  authenticateToken,
+  requireStudent,
+  getDraftPosts
+);
 
-router.post("/:postId", authenticateToken, requireStudent, submitDraft);
+router.post(
+  "/:postId",
+  authenticateToken,
+  requireStudent,
+  submitDraft
+);
 
 
 module.exports = router;

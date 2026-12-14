@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -11,6 +10,10 @@ const {
     toggleSubmissionPostStatus,
     getSupervisorSessions
 } = require("../../controllers/teacherControllers/createPostController");
+
+const {
+    saveSubmissionFeedback
+} = require("../../controllers/teacherControllers/submissionFeedbackController");
 
 const {
     authenticateToken,
@@ -31,6 +34,12 @@ router.delete("/posts/:postId", deleteSubmissionPost);
 router.patch(
     "/posts/:postId/status",
     toggleSubmissionPostStatus
+);
+
+// SAVE OR UPDATE FEEDBACK FOR A SUBMITTED DRAFT
+router.post(
+    "/submissions/:submissionId/feedback",
+    saveSubmissionFeedback
 );
 
 module.exports = router;

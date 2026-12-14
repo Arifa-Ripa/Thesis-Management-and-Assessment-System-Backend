@@ -1,6 +1,5 @@
 const db = require("../../db");
 
-
 const isValidGoogleDocsLink = (value) => {
   try {
     const url = new URL(value);
@@ -49,7 +48,14 @@ const getDraftPosts = async (req, res) => {
         sgs.submission_id AS "submissionId",
         sgs.thesis_title AS "thesisTitle",
         sgs.document_link AS "documentLink",
-        sgs.submitted_at AS "submittedAt"
+        sgs.submitted_at AS "submittedAt",
+
+        -- Supervisor feedback
+        sf.feedback_id AS "feedbackId",
+        sf.feedback_text AS "feedbackText",
+        sf.created_at AS "feedbackCreatedAt",
+        sf.updated_at AS "feedbackUpdatedAt",
+        feedback_owner.full_name AS "feedbackBy"
 
       FROM students s
 
@@ -83,6 +89,16 @@ const getDraftPosts = async (req, res) => {
         AND sgs.group_id = tg.group_id
         AND sgs.thesis_session_id = tg.thesis_session_id
 
+      -- Get feedback for the group's submitted draft
+      LEFT JOIN supervisor_submission_feedback sf
+        ON sf.submission_id = sgs.submission_id
+
+      LEFT JOIN teachers feedback_teacher
+        ON feedback_teacher.teacher_id = sf.teacher_id
+
+      LEFT JOIN user_accounts feedback_owner
+        ON feedback_owner.user_id = feedback_teacher.user_id
+
       WHERE s.user_id = $1
 
       ORDER BY p.created_at DESC;
@@ -107,6 +123,16 @@ const getDraftPosts = async (req, res) => {
             thesisTitle: post.thesisTitle,
             documentLink: post.documentLink,
             submittedAt: post.submittedAt,
+
+            feedback: post.feedbackId
+              ? {
+                  feedbackId: post.feedbackId,
+                  feedbackText: post.feedbackText,
+                  feedbackBy: post.feedbackBy,
+                  createdAt: post.feedbackCreatedAt,
+                  updatedAt: post.feedbackUpdatedAt,
+                }
+              : null,
           }
         : null,
     }));
@@ -127,8 +153,7 @@ const getDraftPosts = async (req, res) => {
 };
 
 
-
-//SUBMIT GOOGLE DOCS LINK
+// SUBMIT GOOGLE DOCS LINK
 
 const submitDraft = async (req, res) => {
   try {
@@ -136,9 +161,7 @@ const submitDraft = async (req, res) => {
     const postId = Number(req.params.postId);
     const { documentLink } = req.body;
 
-
-    //Validate post ID
-
+    // Validate post ID
     if (!Number.isInteger(postId) || postId <= 0) {
       return res.status(400).json({
         success: false,
@@ -146,9 +169,7 @@ const submitDraft = async (req, res) => {
       });
     }
 
-
     // Validate Google Docs link
-
     if (
       typeof documentLink !== "string" ||
       !isValidGoogleDocsLink(documentLink.trim())
@@ -161,9 +182,7 @@ const submitDraft = async (req, res) => {
 
     const cleanLink = documentLink.trim();
 
-
-    //Find the student's assigned group
-
+    // Find the student's assigned group
     const assignmentQuery = `
       SELECT
         p.post_id,
@@ -234,9 +253,7 @@ const submitDraft = async (req, res) => {
 
     const assignment = assignmentResult.rows[0];
 
-
-    //Check proposal title
-
+    // Check proposal title
     if (!assignment.thesisTitle) {
       return res.status(400).json({
         success: false,
@@ -245,9 +262,7 @@ const submitDraft = async (req, res) => {
       });
     }
 
-
-    //Save the Google Docs link
-
+    // Save the Google Docs link
     const insertQuery = `
       INSERT INTO supervisor_group_submissions (
         post_id,
@@ -321,7 +336,6 @@ const submitDraft = async (req, res) => {
     });
   }
 };
-
 
 
 module.exports = {
