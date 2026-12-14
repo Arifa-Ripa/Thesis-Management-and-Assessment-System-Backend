@@ -8,7 +8,6 @@ const MAX_EXAMINERS = 4;
 // HELPER: GET DIRECTOR ID
 // =========================================
 
-
 function getDirectorId(req) {
     return (
         req.user?.user_id ??
@@ -18,7 +17,6 @@ function getDirectorId(req) {
         null
     );
 }
-
 
 // =========================================
 // HELPER: VALIDATE EXAMINER INPUT
@@ -196,7 +194,7 @@ const getExaminerAssignmentGroups = async (req, res) => {
                 tg.group_name ASC
         `);
 
-        // Get ALL active teachers.
+        // Get ALL active teachers and directors.
         // Committee membership is NOT required.
         const teachersResult = await pool.query(`
             SELECT
@@ -212,7 +210,7 @@ const getExaminerAssignmentGroups = async (req, res) => {
                 ON u.user_id = t.user_id
 
             WHERE
-                u.account_type = 'teacher'
+                u.account_type IN ('teacher', 'director')
                 AND u.is_active = TRUE
 
             ORDER BY u.full_name ASC
@@ -312,7 +310,7 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             });
         }
 
-        // Validate director.
+        // Validate director authentication.
         if (!directorId) {
             return res.status(401).json({
                 success: false,
@@ -421,12 +419,10 @@ const saveExaminerAssignmentDraft = async (req, res) => {
         // VALIDATE SELECTED ACTIVE TEACHERS
         // -------------------------------------
         //
-        // IMPORTANT:
-        // Any active teacher can be an examiner.
+        // Any active teacher or director can be an examiner.
         // Committee membership is NOT required.
         //
-        // Only check the teacher IDs selected by the director.
-        // Do not retrieve all teachers and compare their total count.
+        // Only selected examiner IDs are checked.
         // -------------------------------------
 
         const teachersResult = await client.query(
@@ -441,7 +437,7 @@ const saveExaminerAssignmentDraft = async (req, res) => {
 
             WHERE
                 t.teacher_id = ANY($1::integer[])
-                AND u.account_type = 'teacher'
+                AND u.account_type IN ('teacher', 'director')
                 AND u.is_active = TRUE
             `,
             [examinerIds]
@@ -461,19 +457,6 @@ const saveExaminerAssignmentDraft = async (req, res) => {
         // -------------------------------------
         // CREATE OR UPDATE ASSIGNMENT
         // -------------------------------------
-        //
-        // New assignment:
-        // assignment_status = Draft
-        //
-        // Existing Draft:
-        // remains Draft
-        //
-        // Existing Finalized:
-        // remains Finalized
-        //
-        // This allows editing finalized assignments
-        // without changing their visibility/status.
-        // -------------------------------------
 
         const assignmentResult = await client.query(
             `
@@ -487,21 +470,21 @@ const saveExaminerAssignmentDraft = async (req, res) => {
             )
 
             VALUES (
-    $1,
-    $2,
-    'Finalized',
-    $3,
-    NOW(),
-    NOW()
-)
+                $1,
+                $2,
+                'Finalized',
+                $3,
+                NOW(),
+                NOW()
+            )
 
-ON CONFLICT (group_id)
+            ON CONFLICT (group_id)
 
-DO UPDATE SET
-    required_examiners = EXCLUDED.required_examiners,
-    assignment_status = 'Finalized',
-    assigned_by = EXCLUDED.assigned_by,
-    updated_at = NOW()
+            DO UPDATE SET
+                required_examiners = EXCLUDED.required_examiners,
+                assignment_status = 'Finalized',
+                assigned_by = EXCLUDED.assigned_by,
+                updated_at = NOW()
 
             RETURNING
                 assignment_id,
@@ -589,8 +572,6 @@ DO UPDATE SET
         client.release();
     }
 };
-
-
 
 // =========================================
 // EXPORTS
