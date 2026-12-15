@@ -1,5 +1,5 @@
 
-const pool = require('../../db');
+const pool = require("../../db");
 
 const MEMBER_LIMIT = 10;
 
@@ -8,7 +8,7 @@ const MEMBER_LIMIT = 10;
 // =========================================
 
 function cleanText(value) {
-  return typeof value === 'string' ? value.trim() : '';
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function normalizeMembers(value, requireCgpa = false) {
@@ -19,7 +19,7 @@ function normalizeMembers(value, requireCgpa = false) {
     const rawCgpa = member?.cgpa;
 
     const hasCgpa =
-      rawCgpa !== '' &&
+      rawCgpa !== "" &&
       rawCgpa !== undefined &&
       rawCgpa !== null;
 
@@ -53,7 +53,7 @@ function normalizeMembers(value, requireCgpa = false) {
   if (
     members.some(
       (member) =>
-        Object.hasOwn(member, 'cgpa') &&
+        Object.hasOwn(member, "cgpa") &&
         (!Number.isFinite(member.cgpa) ||
           member.cgpa < 0 ||
           member.cgpa > 4)
@@ -78,8 +78,8 @@ function validHttpUrl(value) {
     const url = new URL(value);
 
     return (
-      url.protocol === 'http:' ||
-      url.protocol === 'https:'
+      url.protocol === "http:" ||
+      url.protocol === "https:"
     );
   } catch {
     return false;
@@ -93,12 +93,13 @@ function toApiSubmission(row) {
     groupId: row.group_id,
     academicSessionId: row.academic_session_id,
     thesisTitle: row.thesis_title,
-    researchArea: row.research_area || '',
-    preferredSupervisor: row.preferred_supervisor || '',
+    researchArea: row.research_area || "",
+    preferredSupervisor: row.preferred_supervisor || "",
     cgpa: row.cgpa === null ? null : Number(row.cgpa),
     teamMembers: row.team_members || [],
     documentLink: row.document_link,
     reviewStatus: row.review_status,
+    reviewFeedback: row.review_feedback || "",
     submittedAt: row.submitted_at,
     updatedAt: row.updated_at,
   };
@@ -123,11 +124,8 @@ async function ensureStudentAccount(userId) {
     SELECT
         user_id::text AS user_id,
         account_type
-
     FROM user_accounts
-
     WHERE user_id::text = $1
-
     LIMIT 1
     `,
     [String(userId)]
@@ -135,7 +133,7 @@ async function ensureStudentAccount(userId) {
 
   if (!result.rowCount) {
     const error = new Error(
-      'The logged-in account was not found. Please log out and log in again.'
+      "The logged-in account was not found. Please log out and log in again."
     );
 
     error.status = 401;
@@ -143,12 +141,12 @@ async function ensureStudentAccount(userId) {
   }
 
   const accountType = String(
-    result.rows[0].account_type || ''
+    result.rows[0].account_type || ""
   ).toLowerCase();
 
-  if (!accountType.includes('student')) {
+  if (!accountType.includes("student")) {
     const error = new Error(
-      'Only student accounts can submit thesis documents.'
+      "Only student accounts can submit thesis documents."
     );
 
     error.status = 403;
@@ -177,7 +175,6 @@ async function getStudentSubmissions(req, res) {
       WITH current_group AS (
           SELECT
               tgm.group_id
-
           FROM students s
 
           INNER JOIN thesis_enrollments te
@@ -209,6 +206,7 @@ async function getStudentSubmissions(req, res) {
           ts.team_members,
           ts.document_link,
           ts.review_status,
+          ts.review_feedback,
           ts.submitted_at,
           ts.updated_at
 
@@ -241,14 +239,20 @@ async function getStudentSubmissions(req, res) {
     });
   }
 }
+
 // =========================================
 // GET AVAILABLE SUPERVISORS
 // =========================================
 
-
 const getAvailableSupervisors = async (req, res) => {
   try {
-    const userId = req.user.user_id;
+    const userId = getAuthenticatedUserId(req);
+
+    if (userId === null || userId === "") {
+      return res.status(401).json({
+        message: "Please log in again.",
+      });
+    }
 
     const result = await pool.query(
       `
@@ -256,17 +260,18 @@ const getAvailableSupervisors = async (req, res) => {
         SELECT
           s.academic_session_id
         FROM students s
-        WHERE s.user_id = $1
+        WHERE s.user_id::text = $1
       ),
 
       committee_teachers AS (
 
-        -- Teachers added as committee members
         SELECT
           tcm.teacher_id
         FROM thesis_committees tc
+
         INNER JOIN thesis_committee_members tcm
           ON tcm.committee_id = tc.committee_id
+
         WHERE tc.academic_session_id = (
           SELECT academic_session_id
           FROM student_session
@@ -274,10 +279,10 @@ const getAvailableSupervisors = async (req, res) => {
 
         UNION
 
-        -- Committee chairman
         SELECT
           tc.chairman_teacher_id AS teacher_id
         FROM thesis_committees tc
+
         WHERE tc.academic_session_id = (
           SELECT academic_session_id
           FROM student_session
@@ -286,10 +291,10 @@ const getAvailableSupervisors = async (req, res) => {
 
         UNION
 
-        -- External examiner
         SELECT
           tc.external_examiner_teacher_id AS teacher_id
         FROM thesis_committees tc
+
         WHERE tc.academic_session_id = (
           SELECT academic_session_id
           FROM student_session
@@ -314,7 +319,7 @@ const getAvailableSupervisors = async (req, res) => {
 
       ORDER BY ua.full_name ASC
       `,
-      [userId]
+      [String(userId)]
     );
 
     return res.status(200).json({
@@ -331,11 +336,9 @@ const getAvailableSupervisors = async (req, res) => {
   }
 };
 
-
 // =========================================
 // SAVE STUDENT SUBMISSION
 // =========================================
-
 
 async function saveStudentSubmission(req, res) {
   const body = req.body || {};
@@ -354,8 +357,6 @@ async function saveStudentSubmission(req, res) {
 
   const cgpa = cgpaProvided ? Number(body.cgpa) : null;
 
-  // Proposal members come from the submitted proposal form.
-  // Final report members will be retrieved from the database.
   const members =
     type === "proposal"
       ? normalizeMembers(body.teamMembers, true)
@@ -525,10 +526,10 @@ async function saveStudentSubmission(req, res) {
     }
 
     const groupId = groupResult.rows[0].group_id;
-
+    const thesisSessionId = groupResult.rows[0].thesis_session_id;
 
     // =========================================
-    // CHECK SUPERVISOR ASSIGNMENT BEFORE FINAL SUBMISSION
+    // CHECK SUPERVISOR ASSIGNMENT BEFORE FINAL
     // =========================================
 
     if (type === "final") {
@@ -571,11 +572,10 @@ async function saveStudentSubmission(req, res) {
           client,
           res,
           403,
-          "Your thesis proposal must be approved, and both a supervisor and co-supervisor must be assigned by the Director before submitting the final thesis report."
+          "Your thesis proposal must be approved, and both a supervisor and co-supervisor must be assigned by the Chairman before submitting the final thesis report."
         );
       }
     }
-
 
     // =========================================
     // VERIFY GROUP MEMBERS
@@ -610,10 +610,7 @@ async function saveStudentSubmission(req, res) {
           END,
           tgm.joined_at ASC
       `,
-      [
-        groupId,
-        groupResult.rows[0].thesis_session_id,
-      ]
+      [groupId, thesisSessionId]
     );
 
     if (
@@ -628,8 +625,7 @@ async function saveStudentSubmission(req, res) {
       );
     }
 
-    // For final submissions, use actual database group members.
-    // Never trust a client-provided team member list.
+    // Final submission members come from the database.
     const finalTeamMembers = groupMembersResult.rows.map(
       (member) => ({
         name: member.name,
@@ -682,7 +678,8 @@ async function saveStudentSubmission(req, res) {
       `
       SELECT
           submission_id,
-          submission_type
+          submission_type,
+          review_status
 
       FROM thesis_submissions
 
@@ -690,82 +687,181 @@ async function saveStudentSubmission(req, res) {
         AND submission_type = $2
 
       LIMIT 1
+
+      FOR UPDATE
       `,
       [groupId, type]
     );
 
+    let resubmissionId = null;
+
     if (existingResult.rowCount > 0) {
-      return await rollbackAndRespond(
-        client,
-        res,
-        409,
-        type === "final"
-          ? "Your group has already submitted its final thesis report. Other group members cannot submit another report."
-          : "Your group has already submitted a thesis proposal."
+      const existingSubmission = existingResult.rows[0];
+
+      // Only rejected proposals can be resubmitted.
+      if (
+        type === "proposal" &&
+        existingSubmission.review_status === "Rejected"
+      ) {
+        resubmissionId = existingSubmission.submission_id;
+      } else {
+        return await rollbackAndRespond(
+          client,
+          res,
+          409,
+          type === "final"
+            ? "Your group has already submitted its final thesis report."
+            : "Your group has already submitted a thesis proposal. Resubmission is allowed only after rejection."
+        );
+      }
+    }
+
+    // =========================================
+    // INSERT OR UPDATE SUBMISSION
+    // =========================================
+
+    let result;
+
+    if (resubmissionId !== null) {
+      // -----------------------------------------
+      // RESUBMIT PREVIOUSLY REJECTED PROPOSAL
+      // -----------------------------------------
+
+      // IMPORTANT:
+      // Preserve the original student_user_id.
+      // This avoids conflicts with the unique constraint
+      // on (student_user_id, submission_type).
+
+      result = await client.query(
+        `
+        UPDATE thesis_submissions
+
+        SET
+            academic_session_id = $2,
+            thesis_title = $3,
+            research_area = $4,
+            preferred_supervisor = $5,
+            cgpa = $6,
+            team_members = $7::jsonb,
+            document_link = $8,
+
+            review_status = 'Pending Committee Review',
+
+            supervisor_teacher_id = NULL,
+            co_supervisor_teacher_id = NULL,
+
+            review_feedback = NULL,
+            decided_at = NULL,
+
+            submitted_at = NOW(),
+            updated_at = NOW()
+
+        WHERE submission_id = $1
+          AND group_id = $9
+          AND submission_type = 'proposal'
+
+        RETURNING
+            submission_id,
+            group_id,
+            academic_session_id,
+            submission_type,
+            thesis_title,
+            research_area,
+            preferred_supervisor,
+            cgpa,
+            team_members,
+            document_link,
+            review_status,
+            review_feedback,
+            submitted_at,
+            updated_at
+        `,
+        [
+          resubmissionId,
+          academicSessionId,
+          thesisTitle,
+          researchArea,
+          preferredSupervisor,
+          cgpa,
+          JSON.stringify(submissionMembers),
+          documentLink,
+          groupId,
+        ]
+      );
+
+      if (result.rowCount === 0) {
+        return await rollbackAndRespond(
+          client,
+          res,
+          409,
+          "The rejected proposal could not be found for resubmission. Please refresh and try again."
+        );
+      }
+
+    } else {
+      // -----------------------------------------
+      // FIRST-TIME SUBMISSION
+      // -----------------------------------------
+
+      result = await client.query(
+        `
+        INSERT INTO thesis_submissions (
+            student_user_id,
+            academic_session_id,
+            group_id,
+            submission_type,
+            thesis_title,
+            research_area,
+            preferred_supervisor,
+            cgpa,
+            team_members,
+            document_link,
+            review_status,
+            submitted_at,
+            updated_at
+        )
+
+        VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10,
+            'Pending Committee Review',
+            NOW(),
+            NOW()
+        )
+
+        RETURNING
+            submission_id,
+            group_id,
+            academic_session_id,
+            submission_type,
+            thesis_title,
+            research_area,
+            preferred_supervisor,
+            cgpa,
+            team_members,
+            document_link,
+            review_status,
+            review_feedback,
+            submitted_at,
+            updated_at
+        `,
+        [
+          userId,
+          academicSessionId,
+          groupId,
+          type,
+          thesisTitle,
+          type === "proposal" ? researchArea : null,
+          type === "proposal" ? preferredSupervisor : null,
+          type === "proposal" ? cgpa : null,
+          JSON.stringify(submissionMembers),
+          documentLink,
+        ]
       );
     }
 
     // =========================================
-    // INSERT SUBMISSION
+    // COMMIT
     // =========================================
-
-    // IMPORTANT:
-    // No ON CONFLICT DO UPDATE.
-    // An existing group submission must never be overwritten.
-
-    const result = await client.query(
-      `
-      INSERT INTO thesis_submissions (
-          student_user_id,
-          academic_session_id,
-          group_id,
-          submission_type,
-          thesis_title,
-          research_area,
-          preferred_supervisor,
-          cgpa,
-          team_members,
-          document_link,
-          review_status,
-          submitted_at,
-          updated_at
-      )
-
-      VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10,
-          'Pending Committee Review',
-          NOW(),
-          NOW()
-      )
-
-      RETURNING
-          submission_id,
-          group_id,
-          academic_session_id,
-          submission_type,
-          thesis_title,
-          research_area,
-          preferred_supervisor,
-          cgpa,
-          team_members,
-          document_link,
-          review_status,
-          submitted_at,
-          updated_at
-      `,
-      [
-        userId,
-        academicSessionId,
-        groupId,
-        type,
-        thesisTitle,
-        type === "proposal" ? researchArea : null,
-        type === "proposal" ? preferredSupervisor : null,
-        type === "proposal" ? cgpa : null,
-        JSON.stringify(submissionMembers),
-        documentLink,
-      ]
-    );
 
     await client.query("COMMIT");
     transactionStarted = false;
@@ -773,7 +869,9 @@ async function saveStudentSubmission(req, res) {
     return res.status(201).json({
       message:
         type === "proposal"
-          ? "Thesis proposal submitted successfully."
+          ? resubmissionId !== null
+            ? "Thesis proposal resubmitted successfully."
+            : "Thesis proposal submitted successfully."
           : "Final thesis report submitted successfully for your entire group.",
 
       submission: toApiSubmission(result.rows[0]),
@@ -787,7 +885,7 @@ async function saveStudentSubmission(req, res) {
 
     console.error("Save student submission failed:", error);
 
-    // Group-level unique constraint protection.
+    // Final report duplicate protection.
     if (
       error.code === "23505" &&
       error.constraint === "uq_one_final_per_group"
@@ -798,6 +896,7 @@ async function saveStudentSubmission(req, res) {
       });
     }
 
+    // Proposal duplicate protection.
     if (
       error.code === "23505" &&
       error.constraint === "uq_one_proposal_per_group"
@@ -843,8 +942,6 @@ async function rollbackAndRespond(
     message,
   });
 }
-
-
 
 // =========================================
 // EXPORT
