@@ -20,7 +20,7 @@ router.use(requireTeacherPortal);
 // Get groups assigned to the logged-in supervisor.
 router.get("/groups", getAssignedGroups);
 
-// Get notices published by the Director.
+// Get notices published by the Chairman.
 router.get("/director", getDirectorNotices);
 
 // Get notices created by the logged-in supervisor.

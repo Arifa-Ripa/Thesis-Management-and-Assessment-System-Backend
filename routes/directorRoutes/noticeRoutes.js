@@ -16,7 +16,7 @@ const {
     getMyNotices
 } = require("../../controllers/directorControllers/noticeController");
 
-// Logged-in user notifications.
+// Logged-in user's recipient notifications.
 // Keep this before Chairman-only middleware.
 router.get(
     "/my",
@@ -24,7 +24,7 @@ router.get(
     getMyNotices
 );
 
-// Chairman-only routes.
+// Chairman-only notice management routes.
 router.use(authenticateToken, requireChairmanPortal);
 
 router.get("/", getAllNotices);
