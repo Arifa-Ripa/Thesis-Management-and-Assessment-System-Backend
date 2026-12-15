@@ -81,7 +81,7 @@ const getAssignedGroups = async (req, res) => {
 
 
 // =============================================
-// GET DIRECTOR NOTICES
+// GET CHAIRMAN NOTICES
 // =============================================
 const getDirectorNotices = async (req, res) => {
     try {
@@ -107,32 +107,36 @@ const getDirectorNotices = async (req, res) => {
             LEFT JOIN academic_sessions a
                 ON a.session_id = n.thesis_session_id
 
-            WHERE
-                n.audience_category = 'All Users'
+            WHERE n.audience_category = 'Thesis Committee Members'
 
-                OR (
-                    n.audience_category = 'Thesis Committee Members'
+              -- The logged-in teacher must be a member
+              -- of a committee in this thesis session.
+              AND EXISTS (
+                  SELECT 1
+                  FROM teachers recipient
 
-                    AND EXISTS (
-                        SELECT 1
+                  JOIN thesis_committee_members tcm
+                      ON tcm.teacher_id = recipient.teacher_id
 
-                        FROM teachers t
+                  JOIN thesis_committees tc
+                      ON tc.committee_id = tcm.committee_id
 
-                        JOIN thesis_submissions ts
-                            ON (
-                                ts.supervisor_teacher_id = t.teacher_id
-                                OR ts.co_supervisor_teacher_id = t.teacher_id
-                            )
+                  WHERE recipient.user_id = $1
+                    AND tc.academic_session_id = n.thesis_session_id
+              )
 
-                        JOIN thesis_groups g
-                            ON g.group_id = ts.group_id
-                            AND g.thesis_session_id = ts.academic_session_id
+              -- The notice creator must be the Chairman
+              -- appointed for this thesis session.
+              AND EXISTS (
+                  SELECT 1
+                  FROM teachers chairman
 
-                        WHERE t.user_id = $1
-                          AND ts.submission_type = 'proposal'
-                          AND g.thesis_session_id = n.thesis_session_id
-                    )
-                )
+                  JOIN thesis_committees chairman_tc
+                      ON chairman_tc.chairman_teacher_id = chairman.teacher_id
+
+                  WHERE chairman.user_id = n.created_by_user_id
+                    AND chairman_tc.academic_session_id = n.thesis_session_id
+              )
 
             ORDER BY n.created_at DESC
             `,
@@ -144,10 +148,10 @@ const getDirectorNotices = async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Get Director notices error:", error);
+        console.error("Get Chairman notices error:", error);
 
         return res.status(500).json({
-            message: "Failed to retrieve Director notices."
+            message: "Failed to retrieve Chairman notices."
         });
     }
 };
