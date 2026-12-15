@@ -103,22 +103,6 @@ const APPROVED_PROPOSAL_JOIN = `
 // PRESENTATION COMMITTEE CONDITION
 // ======================================================
 
-// A teacher can evaluate presentations if they are:
-//
-// 1. Committee chairman
-// 2. Registered committee member
-// 3. Registered external examiner
-//
-// teacherParam must be the correct SQL placeholder:
-//
-// getEligibleStudentsQuery(): $1 = teacherId
-// getEvaluationSessions():    $2 = teacherId
-//
-// IMPORTANT:
-// The current committee schema does not directly connect
-// a committee to an individual thesis group. Therefore,
-// this checks committee membership at session level.
-
 function getPresentationCommitteeCondition(teacherParam) {
   return `
     EXISTS (
@@ -197,29 +181,21 @@ function getEligibleStudentsQuery() {
       AND LOWER(COALESCE(te.status, '')) <> 'withdrawn'
 
       AND (
-        -- Supervisor evaluation
+        -- Supervisor evaluation:
+        -- ONLY the main supervisor can evaluate.
         (
           $3 = 'supervisor'
 
-          AND (
-            COALESCE(
-              ts.supervisor_teacher_id,
-              approved_proposal.supervisor_teacher_id
-            ) = $1
-
-            OR
-
-            COALESCE(
-              ts.co_supervisor_teacher_id,
-              approved_proposal.co_supervisor_teacher_id
-            ) = $1
-          )
+          AND COALESCE(
+            ts.supervisor_teacher_id,
+            approved_proposal.supervisor_teacher_id
+          ) = $1
         )
 
         OR
 
         -- Presentation evaluation:
-        -- Committee chairman, member, or external examiner
+        -- Committee chairman, member, or external examiner.
         (
           $3 = 'presentation'
 
@@ -229,7 +205,7 @@ function getEligibleStudentsQuery() {
         OR
 
         -- Final report evaluation:
-        -- Assigned examiners with finalized assignments
+        -- Only assigned examiners with finalized assignments.
         (
           $3 = 'final_report'
 
@@ -309,29 +285,21 @@ const getEvaluationSessions = async (req, res) => {
 
         WHERE
           (
-            -- Supervisor evaluation
+            -- Supervisor evaluation:
+            -- ONLY the main supervisor can evaluate.
             (
               $1 = 'supervisor'
 
-              AND (
-                COALESCE(
-                  ts.supervisor_teacher_id,
-                  approved_proposal.supervisor_teacher_id
-                ) = $2
-
-                OR
-
-                COALESCE(
-                  ts.co_supervisor_teacher_id,
-                  approved_proposal.co_supervisor_teacher_id
-                ) = $2
-              )
+              AND COALESCE(
+                ts.supervisor_teacher_id,
+                approved_proposal.supervisor_teacher_id
+              ) = $2
             )
 
             OR
 
             -- Presentation evaluation:
-            -- Committee chairman, member, or external examiner
+            -- Committee chairman, member, or external examiner.
             (
               $1 = 'presentation'
 
@@ -341,7 +309,7 @@ const getEvaluationSessions = async (req, res) => {
             OR
 
             -- Final report evaluation:
-            -- Assigned examiners with finalized assignments
+            -- Only assigned examiners with finalized assignments.
             (
               $1 = 'final_report'
 
@@ -639,8 +607,8 @@ const saveEvaluations = async (req, res) => {
     // VERIFY STUDENT ELIGIBILITY AGAIN
     // ----------------------------------------------
 
-    // The same eligibility query is used here.
-    // This prevents unauthorized direct API requests.
+    // This also prevents co-supervisors from saving
+    // supervisor evaluation marks through direct API requests.
 
     const eligibleResult = await client.query(
       getEligibleStudentsQuery(),
