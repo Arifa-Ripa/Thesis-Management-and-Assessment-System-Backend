@@ -17,6 +17,7 @@ function getUserId(req) {
 
 // =====================================================
 // HELPER: GET ACCESSIBLE SESSIONS
+// Only sessions where the user is Chairman
 // =====================================================
 
 const getAccessibleSessions = async (userId, db = pool) => {
@@ -58,6 +59,7 @@ const hasSessionAccess = async (userId, sessionId, db = pool) => {
         `
         SELECT EXISTS (
             SELECT 1
+
             FROM teachers t
 
             INNER JOIN thesis_committees tc
@@ -89,7 +91,6 @@ const getSessions = async (req, res) => {
             });
         }
 
-        // Only sessions where the user is Chairman.
         const sessions = await getAccessibleSessions(userId);
 
         const sessionIds = sessions.map(
@@ -101,6 +102,7 @@ const getSessions = async (req, res) => {
             SELECT
                 a.session_id,
                 a.session_name,
+
                 COUNT(ts.submission_id)::INTEGER AS group_count
 
             FROM academic_sessions a
@@ -109,7 +111,8 @@ const getSessions = async (req, res) => {
                 ON ts.academic_session_id = a.session_id
                 AND ts.submission_type = 'proposal'
 
-            WHERE a.session_id = ANY($1::INTEGER[])
+            WHERE
+                a.session_id = ANY($1::INTEGER[])
 
             GROUP BY
                 a.session_id,
@@ -146,7 +149,8 @@ const getSessions = async (req, res) => {
 
 const getTeachers = async (req, res) => {
     try {
-        const result = await pool.query(`
+        const result = await pool.query(
+            `
             SELECT
                 t.teacher_id,
                 u.full_name
@@ -160,8 +164,10 @@ const getTeachers = async (req, res) => {
                 u.account_type IN ('teacher', 'director')
                 AND u.is_active = TRUE
 
-            ORDER BY u.full_name ASC
-        `);
+            ORDER BY
+                u.full_name ASC
+            `
+        );
 
         return res.status(200).json({
             teachers: result.rows.map(row => ({
@@ -180,12 +186,10 @@ const getTeachers = async (req, res) => {
 };
 
 // =====================================================
-// HELPER: MAP PROPOSAL
+// HELPER: NORMALIZE GROUP MEMBERS
 // =====================================================
 
-const mapProposal = (row) => {
-    let members = row.team_members || [];
-
+const normalizeMembers = (members) => {
     if (typeof members === "string") {
         try {
             members = JSON.parse(members);
@@ -195,9 +199,22 @@ const mapProposal = (row) => {
     }
 
     if (!Array.isArray(members)) {
-        members = [];
+        return [];
     }
 
+    return members.map(member => ({
+        name: member.name || "",
+        registration: member.registration || "",
+        cgpa: member.cgpa ?? null,
+        role: member.role || ""
+    }));
+};
+
+// =====================================================
+// HELPER: MAP PROPOSAL
+// =====================================================
+
+const mapProposal = (row) => {
     const statusMap = {
         "Pending Committee Review": "Pending",
         "Under Review": "Pending",
@@ -216,18 +233,13 @@ const mapProposal = (row) => {
 
         actualGroupId: row.group_id,
 
-        members: members.map(member => ({
-            name: member.name || member.fullName || "",
-            registration:
-                member.registration ||
-                member.registrationNo ||
-                member.registration_no ||
-                "",
-            cgpa: member.cgpa ?? null
-        })),
+        // Students fetched from actual group membership tables
+        members: normalizeMembers(row.group_members),
 
         title: row.thesis_title || "",
+
         researchArea: row.research_area || "",
+
         proposalDocument: row.document_link || "",
 
         proposalStatus:
@@ -245,14 +257,17 @@ const mapProposal = (row) => {
             : "",
 
         supervisor: row.supervisor_name || "",
+
         coSupervisor: row.co_supervisor_name || "",
 
         feedback: row.review_feedback || "",
 
         proposalSubmitted: row.submitted_at,
+
         decidedAt: row.decided_at,
 
         session: row.session_name,
+
         sessionId: row.academic_session_id
     };
 };
@@ -260,6 +275,9 @@ const mapProposal = (row) => {
 // =====================================================
 // GET /api/director/proposals
 // Optional query: ?sessionId=1
+//
+// FETCH PROPOSALS GROUP-WISE
+// FETCH STUDENTS FROM ACTUAL GROUP MEMBERSHIP TABLES
 // =====================================================
 
 const getProposals = async (req, res) => {
@@ -292,7 +310,7 @@ const getProposals = async (req, res) => {
         const accessibleSessions = await getAccessibleSessions(userId);
 
         const accessibleSessionIds = accessibleSessions.map(
-            session => session.session_id
+            session => Number(session.session_id)
         );
 
         // -------------------------------------
@@ -309,7 +327,7 @@ const getProposals = async (req, res) => {
         }
 
         // -------------------------------------
-        // GET PROPOSALS ONLY FROM ACCESSIBLE SESSIONS
+        // FETCH PROPOSALS AND GROUP MEMBERS
         // -------------------------------------
 
         const result = await pool.query(
@@ -324,7 +342,6 @@ const getProposals = async (req, res) => {
                 ts.thesis_title,
                 ts.research_area,
                 ts.preferred_supervisor,
-                ts.team_members,
                 ts.document_link,
 
                 ts.review_status,
@@ -338,7 +355,59 @@ const getProposals = async (req, res) => {
                 a.session_name,
 
                 supervisor.full_name AS supervisor_name,
-                co_supervisor.full_name AS co_supervisor_name
+
+                co_supervisor.full_name AS co_supervisor_name,
+
+                -- =================================
+                -- FETCH ACTUAL GROUP STUDENTS
+                -- =================================
+
+                COALESCE(
+                    (
+                        SELECT
+                            json_agg(
+                                json_build_object(
+                                    'name',
+                                    member_user.full_name,
+
+                                    'registration',
+                                    st.registration_no,
+
+                                    'cgpa',
+                                    NULL,
+
+                                    'role',
+                                    tgm.member_role
+                                )
+                                ORDER BY
+                                    CASE
+                                        WHEN LOWER(COALESCE(tgm.member_role, ''))
+                                            = 'leader'
+                                        THEN 0
+                                        ELSE 1
+                                    END,
+                                    member_user.full_name ASC
+                            )
+
+                        FROM thesis_group_members tgm
+
+                        INNER JOIN thesis_enrollments te
+                            ON te.enrollment_id = tgm.enrollment_id
+                            AND te.thesis_session_id = tgm.thesis_session_id
+
+                        INNER JOIN students st
+                            ON st.student_id = te.student_id
+
+                        INNER JOIN user_accounts member_user
+                            ON member_user.user_id = st.user_id
+
+                        WHERE
+                            tgm.group_id = tg.group_id
+                            AND tgm.thesis_session_id = tg.thesis_session_id
+
+                    ),
+                    '[]'::JSON
+                ) AS group_members
 
             FROM thesis_submissions ts
 
@@ -347,6 +416,7 @@ const getProposals = async (req, res) => {
 
             LEFT JOIN thesis_groups tg
                 ON tg.group_id = ts.group_id
+                AND tg.thesis_session_id = ts.academic_session_id
 
             LEFT JOIN teachers st
                 ON st.teacher_id = ts.supervisor_teacher_id
@@ -394,7 +464,7 @@ const getProposals = async (req, res) => {
 // =====================================================
 // PATCH /api/director/proposals/:id
 //
-// SAVE OR UPDATE A PROPOSAL DECISION DIRECTLY
+// SAVE OR UPDATE PROPOSAL DECISION
 // NO DRAFT
 // =====================================================
 
@@ -499,12 +569,15 @@ const updateProposal = async (req, res) => {
         });
     }
 
-    const client = await pool.connect();
+    let client;
 
     let transactionStarted = false;
 
     try {
+        client = await pool.connect();
+
         await client.query("BEGIN");
+
         transactionStarted = true;
 
         // -------------------------------------
@@ -530,6 +603,7 @@ const updateProposal = async (req, res) => {
 
         if (proposalResult.rowCount === 0) {
             await client.query("ROLLBACK");
+
             transactionStarted = false;
 
             return res.status(404).json({
@@ -542,13 +616,6 @@ const updateProposal = async (req, res) => {
         // -------------------------------------
         // CHECK CHAIRMAN SESSION ACCESS
         // -------------------------------------
-        //
-        // A user can approve or reject proposals
-        // only for sessions where they are Chairman.
-        //
-        // This also prevents unauthorized access
-        // through a manually supplied proposal ID.
-        // -------------------------------------
 
         const sessionAccess = await hasSessionAccess(
             userId,
@@ -558,6 +625,7 @@ const updateProposal = async (req, res) => {
 
         if (!sessionAccess) {
             await client.query("ROLLBACK");
+
             transactionStarted = false;
 
             return res.status(403).json({
@@ -591,6 +659,7 @@ const updateProposal = async (req, res) => {
 
             if (teacherResult.rowCount !== 2) {
                 await client.query("ROLLBACK");
+
                 transactionStarted = false;
 
                 return res.status(400).json({
@@ -602,7 +671,6 @@ const updateProposal = async (req, res) => {
 
         // -------------------------------------
         // SAVE ACTUAL DECISION
-        // NO DRAFT FIELDS
         // -------------------------------------
 
         const updateResult = await client.query(
@@ -644,10 +712,11 @@ const updateProposal = async (req, res) => {
         );
 
         // -------------------------------------
-        // COMMIT TRANSACTION
+        // COMMIT
         // -------------------------------------
 
         await client.query("COMMIT");
+
         transactionStarted = false;
 
         return res.status(200).json({
@@ -657,7 +726,7 @@ const updateProposal = async (req, res) => {
         });
 
     } catch (error) {
-        if (transactionStarted) {
+        if (client && transactionStarted) {
             await client.query("ROLLBACK").catch(() => {});
         }
 
@@ -668,7 +737,9 @@ const updateProposal = async (req, res) => {
         });
 
     } finally {
-        client.release();
+        if (client) {
+            client.release();
+        }
     }
 };
 
