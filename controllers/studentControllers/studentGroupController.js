@@ -49,7 +49,6 @@ function createHttpError(message, status = 400) {
 }
 
 
-
 // GET CURRENT STUDENT'S THESIS ENROLLMENT
 
 async function getCurrentEnrollment(client, userId) {
@@ -99,7 +98,6 @@ async function getCurrentEnrollment(client, userId) {
 // GET PREVIOUS GROUP HISTORY
 // FOR DROP STUDENTS
 
-
 async function getPreviousGroupHistory(
   client,
   studentId,
@@ -136,6 +134,7 @@ async function getPreviousGroupHistory(
         ts.research_area,
         ts.document_link AS thesis_proposal_link,
         ts.review_status,
+        ts.review_feedback,
         ts.submitted_at AS proposal_submitted_at,
 
         -- ASSIGNED SUPERVISOR
@@ -211,9 +210,9 @@ async function getPreviousGroupHistory(
         ON leader_ua.user_id = leader_s.user_id
 
     -- GROUP'S SHARED PROPOSAL
-LEFT JOIN thesis_submissions ts
-    ON ts.group_id = tg.group_id
-    AND ts.submission_type = 'proposal'
+    LEFT JOIN thesis_submissions ts
+        ON ts.group_id = tg.group_id
+        AND ts.submission_type = 'proposal'
 
     -- ASSIGNED SUPERVISOR
     LEFT JOIN teachers supervisor_t
@@ -251,10 +250,8 @@ LEFT JOIN thesis_submissions ts
 }
 
 
-
 // GET MY GROUP
 // GET /api/student-groups/me
-
 
 async function getMyGroup(req, res) {
   try {
@@ -269,9 +266,7 @@ async function getMyGroup(req, res) {
     // Get the student's current thesis enrollment.
     const enrollment = await getCurrentEnrollment(pool, userId);
 
-
     // PREVIOUS GROUP HISTORY
-
     let previousGroupHistory = [];
 
     if (enrollment?.enrollment_type === "Drop") {
@@ -294,9 +289,7 @@ async function getMyGroup(req, res) {
       });
     }
 
-   
     // GET CURRENT GROUP AND THESIS DETAILS
-
 
     const groupResult = await pool.query(
       `
@@ -322,6 +315,7 @@ async function getMyGroup(req, res) {
           ts.research_area,
           ts.document_link AS thesis_proposal_link,
           ts.review_status,
+          ts.review_feedback,
           ts.submitted_at AS proposal_submitted_at,
 
           -- ASSIGNED SUPERVISOR
@@ -355,9 +349,9 @@ async function getMyGroup(req, res) {
           ON leader_ua.user_id = leader_s.user_id
 
       -- GROUP'S SHARED PROPOSAL
-LEFT JOIN thesis_submissions ts
-    ON ts.group_id = tg.group_id
-    AND ts.submission_type = 'proposal'
+      LEFT JOIN thesis_submissions ts
+          ON ts.group_id = tg.group_id
+          AND ts.submission_type = 'proposal'
 
       -- ASSIGNED SUPERVISOR
       LEFT JOIN teachers supervisor_t
@@ -394,9 +388,7 @@ LEFT JOIN thesis_submissions ts
 
     const row = groupResult.rows[0];
 
-
     // FORMAT CURRENT GROUP
-
 
     const group = {
       group_id: row.group_id,
@@ -415,6 +407,7 @@ LEFT JOIN thesis_submissions ts
     };
 
     // FORMAT CURRENT PROPOSAL
+    // Includes rejection feedback.
 
     const proposal = row.submission_id
       ? {
@@ -427,6 +420,8 @@ LEFT JOIN thesis_submissions ts
           documentLink: row.thesis_proposal_link,
 
           reviewStatus: row.review_status,
+          reviewFeedback: row.review_feedback || null,
+
           submittedAt: row.proposal_submitted_at,
 
           supervisorTeacherId: row.supervisor_teacher_id,
@@ -441,7 +436,6 @@ LEFT JOIN thesis_submissions ts
         }
       : null;
 
-  
     // GET CURRENT GROUP MEMBERS
 
     const membersResult = await pool.query(
@@ -484,7 +478,6 @@ LEFT JOIN thesis_submissions ts
       [group.group_id, group.thesis_session_id]
     );
 
- 
     // GET SENT INVITATIONS
 
     const invitationsResult = await pool.query(
@@ -535,7 +528,6 @@ LEFT JOIN thesis_submissions ts
     );
   }
 }
-
 
 
 // SEARCH AVAILABLE STUDENTS
@@ -611,7 +603,6 @@ async function searchStudents(req, res) {
     return sendError(res, error, "Could not search students.");
   }
 }
-
 
 
 // CREATE GROUP
@@ -799,7 +790,6 @@ async function createGroup(req, res) {
     client.release();
   }
 }
-
 
 
 // SEND GROUP INVITATIONS
@@ -1006,7 +996,6 @@ async function sendInvitations(req, res) {
 }
 
 
-
 // GET RECEIVED INVITATIONS
 // GET /api/student-groups/invitations
 
@@ -1079,7 +1068,6 @@ async function getMyInvitations(req, res) {
     return sendError(res, error, "Could not load your invitations.");
   }
 }
-
 
 
 // ACCEPT OR REJECT INVITATION
@@ -1265,7 +1253,6 @@ async function respondToInvitation(req, res) {
 }
 
 
-
 // CANCEL INVITATION
 // DELETE /api/student-groups/invitations/:invitationId
 
@@ -1330,7 +1317,6 @@ async function cancelInvitation(req, res) {
     return sendError(res, error, "Could not cancel invitation.");
   }
 }
-
 
 
 // REMOVE GROUP MEMBER
@@ -1445,10 +1431,8 @@ async function removeMember(req, res) {
 }
 
 
-
 // DELETE GROUP
 // DELETE /api/student-groups/:groupId
-
 
 async function deleteGroup(req, res) {
   const groupId = parseId(req.params.groupId);
@@ -1537,6 +1521,7 @@ async function deleteGroup(req, res) {
     client.release();
   }
 }
+
 
 // EXPORT
 
