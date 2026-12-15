@@ -4,7 +4,7 @@ const router = express.Router();
 
 const {
     authenticateToken,
-    requireDirector
+    requireChairmanPortal
 } = require("../../middleware/authMiddleware");
 
 const {
@@ -14,34 +14,19 @@ const {
     closeSubmissionPeriod
 } = require("../../controllers/directorControllers/submissionPeriodController");
 
-// Load academic sessions from the database.
-router.get(
-    "/sessions",
-    authenticateToken,
-    listAvailableSessions
-);
+// All Submission Control endpoints require Director or appointed Chairman access.
+router.use(authenticateToken, requireChairmanPortal);
+
+// Load academic sessions.
+router.get("/sessions", listAvailableSessions);
 
 // Fetch submission periods.
-router.get(
-    "/",
-    authenticateToken,
-    getSubmissionPeriods
-);
+router.get("/", getSubmissionPeriods);
 
 // Create, edit, or reopen a period.
-router.post(
-    "/",
-    authenticateToken,
-    requireDirector,
-    openSubmissionPeriod
-);
+router.post("/", openSubmissionPeriod);
 
 // Close a period.
-router.patch(
-    "/:id/close",
-    authenticateToken,
-    requireDirector,
-    closeSubmissionPeriod
-);
+router.patch("/:id/close", closeSubmissionPeriod);
 
 module.exports = router;

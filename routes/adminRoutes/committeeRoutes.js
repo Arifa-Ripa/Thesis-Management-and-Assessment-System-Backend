@@ -1,22 +1,21 @@
-
 const express = require("express");
 
 const {
-  listSessions,
-  listTeachers,
-  listCommittees,
-  createCommittee,
-  updateCommittee,
-} = require("../../controllers/directorControllers/committeeController");
+    listSessions,
+    listTeachers,
+    listCommittees,
+    createCommittee,
+    updateCommittee
+} = require("../../controllers/adminControllers/committeeController");
 
 const {
-  authenticateToken,
-  requireDirector,
+    authenticateToken,
+    requireCommitteeManager
 } = require("../../middleware/authMiddleware");
 
 const router = express.Router();
 
-router.use(authenticateToken, requireDirector);
+router.use(authenticateToken, requireCommitteeManager);
 
 router.get("/sessions", listSessions);
 router.get("/teachers", listTeachers);

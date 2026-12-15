@@ -1,37 +1,109 @@
+
 const pool = require("../../db");
 
-// =========================================
+// =====================================================
+// HELPER: GET USER ID
+// Works for both Director and Teacher accounts.
+// =====================================================
+
+const getUserId = (req) => {
+  return (
+    req.user?.user_id ??
+    req.user?.userId ??
+    req.user?.id ??
+    req.user?.director_id ??
+    null
+  );
+};
+
+// =====================================================
+// HELPER: CHECK CHAIRMAN ACCESS TO A SESSION
+// =====================================================
+
+const hasSessionAccess = async (userId, sessionId) => {
+  const result = await pool.query(
+    `
+    SELECT EXISTS (
+      SELECT 1
+      FROM teachers t
+
+      INNER JOIN thesis_committees tc
+        ON tc.chairman_teacher_id = t.teacher_id
+
+      WHERE
+        t.user_id = $1
+        AND t.teacher_category = 'faculty'
+        AND tc.academic_session_id = $2
+    ) AS has_access
+    `,
+    [userId, sessionId]
+  );
+
+  return result.rows[0].has_access;
+};
+
+// =====================================================
 // GET AVAILABLE ACADEMIC SESSIONS
-// =========================================
+// GET /api/director/results/sessions
+//
+// Only sessions where the current user is Chairman
+// and final thesis results are available.
+// =====================================================
 
 const getResultSessions = async (req, res) => {
   try {
-    const result = await pool.query(`
+    const userId = getUserId(req);
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication is required.",
+      });
+    }
+
+    const result = await pool.query(
+      `
       SELECT DISTINCT
         a.session_id,
         a.session_name
 
       FROM academic_sessions a
 
-      JOIN thesis_enrollments te
+      INNER JOIN thesis_enrollments te
         ON te.thesis_session_id = a.session_id
 
-      JOIN thesis_group_members tgm
+      INNER JOIN thesis_group_members tgm
         ON tgm.enrollment_id = te.enrollment_id
         AND tgm.thesis_session_id = te.thesis_session_id
 
-      JOIN thesis_groups tg
+      INNER JOIN thesis_groups tg
         ON tg.group_id = tgm.group_id
 
-      JOIN thesis_submissions ts
+      INNER JOIN thesis_submissions ts
         ON ts.group_id = tg.group_id
         AND ts.academic_session_id = a.session_id
         AND ts.submission_type = 'final'
 
-      ORDER BY a.session_name DESC
-    `);
+      WHERE
+        EXISTS (
+          SELECT 1
+          FROM teachers t
 
-    return res.json({
+          INNER JOIN thesis_committees tc
+            ON tc.chairman_teacher_id = t.teacher_id
+
+          WHERE
+            t.user_id = $1
+            AND t.teacher_category = 'faculty'
+            AND tc.academic_session_id = a.session_id
+        )
+
+      ORDER BY a.session_name DESC
+      `,
+      [userId]
+    );
+
+    return res.status(200).json({
       success: true,
       sessions: result.rows,
     });
@@ -46,16 +118,39 @@ const getResultSessions = async (req, res) => {
   }
 };
 
-
-// =========================================
-// GET DIRECTOR RESULTS
-// =========================================
+// =====================================================
+// GET RESULTS FOR A PARTICULAR ACADEMIC SESSION
+// GET /api/director/results/:sessionId
+//
+// Only accessible to the Chairman appointed for it.
+// =====================================================
 
 const getDirectorResults = async (req, res) => {
   try {
+    const userId = getUserId(req);
     const { sessionId } = req.params;
 
-    if (!sessionId || !Number.isInteger(Number(sessionId))) {
+    // -------------------------------------
+    // VALIDATE AUTHENTICATION
+    // -------------------------------------
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication is required.",
+      });
+    }
+
+    // -------------------------------------
+    // VALIDATE SESSION ID
+    // -------------------------------------
+
+    if (
+      !sessionId ||
+      !/^\d+$/.test(String(sessionId)) ||
+      !Number.isSafeInteger(Number(sessionId)) ||
+      Number(sessionId) <= 0
+    ) {
       return res.status(400).json({
         success: false,
         message: "A valid academic session ID is required.",
@@ -63,6 +158,26 @@ const getDirectorResults = async (req, res) => {
     }
 
     const id = Number(sessionId);
+
+    // -------------------------------------
+    // VERIFY CHAIRMAN APPOINTMENT
+    // -------------------------------------
+    //
+    // Director and Teacher accounts follow
+    // exactly the same session-access rule.
+    //
+    // No automatic Director access.
+    // -------------------------------------
+
+    const allowed = await hasSessionAccess(userId, id);
+
+    if (!allowed) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "You are not appointed as Chairman for this academic session.",
+      });
+    }
 
     // -------------------------------------
     // 1. GET STUDENTS AND EXPECTED EVALUATORS
@@ -199,7 +314,6 @@ const getDirectorResults = async (req, res) => {
       [id]
     );
 
-
     // -------------------------------------
     // 2. GET ALL SUBMITTED EVALUATIONS
     // -------------------------------------
@@ -239,7 +353,6 @@ const getDirectorResults = async (req, res) => {
       `,
       [id]
     );
-
 
     // -------------------------------------
     // 3. GET ALL COMMITTEE MEMBERS
@@ -303,7 +416,6 @@ const getDirectorResults = async (req, res) => {
 
     const committeeMembers = committeeMembersResult.rows;
 
-
     // -------------------------------------
     // 4. GROUP EVALUATIONS BY ENROLLMENT
     // -------------------------------------
@@ -326,7 +438,6 @@ const getDirectorResults = async (req, res) => {
         maxMark: Number(evaluation.max_marks),
       });
     }
-
 
     // -------------------------------------
     // 5. PREPARE RESULT DATA
@@ -367,15 +478,13 @@ const getDirectorResults = async (req, res) => {
 
       examiners: student.examiners || [],
 
-      // All registered committee members for this session.
-      // The frontend checks which members are assigned to each student.
       committeeMembers,
 
       evaluations:
         evaluationsByEnrollment[student.enrollment_id] || [],
     }));
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       sessionId: id,
       students,
@@ -391,6 +500,9 @@ const getDirectorResults = async (req, res) => {
   }
 };
 
+// =====================================================
+// EXPORTS
+// =====================================================
 
 module.exports = {
   getResultSessions,

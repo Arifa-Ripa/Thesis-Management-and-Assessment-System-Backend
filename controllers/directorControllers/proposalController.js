@@ -2,23 +2,126 @@
 const pool = require("../../db");
 
 // =====================================================
+// HELPER: GET USER ID
+// =====================================================
+
+function getUserId(req) {
+    return (
+        req.user?.user_id ??
+        req.user?.userId ??
+        req.user?.id ??
+        req.user?.director_id ??
+        null
+    );
+}
+
+// =====================================================
+// HELPER: GET ACCESSIBLE SESSIONS
+// =====================================================
+
+const getAccessibleSessions = async (userId, db = pool) => {
+    const result = await db.query(
+        `
+        SELECT DISTINCT
+            a.session_id,
+            a.session_name,
+            a.created_at
+
+        FROM teachers t
+
+        INNER JOIN thesis_committees tc
+            ON tc.chairman_teacher_id = t.teacher_id
+
+        INNER JOIN academic_sessions a
+            ON a.session_id = tc.academic_session_id
+
+        WHERE
+            t.user_id = $1
+            AND t.teacher_category = 'faculty'
+
+        ORDER BY
+            a.session_name DESC,
+            a.session_id DESC
+        `,
+        [userId]
+    );
+
+    return result.rows;
+};
+
+// =====================================================
+// HELPER: CHECK SESSION ACCESS
+// =====================================================
+
+const hasSessionAccess = async (userId, sessionId, db = pool) => {
+    const result = await db.query(
+        `
+        SELECT EXISTS (
+            SELECT 1
+            FROM teachers t
+
+            INNER JOIN thesis_committees tc
+                ON tc.chairman_teacher_id = t.teacher_id
+
+            WHERE
+                t.user_id = $1
+                AND t.teacher_category = 'faculty'
+                AND tc.academic_session_id = $2
+        ) AS has_access
+        `,
+        [userId, sessionId]
+    );
+
+    return result.rows[0].has_access;
+};
+
+// =====================================================
 // GET /api/director/proposals/sessions
 // =====================================================
 
 const getSessions = async (req, res) => {
     try {
-        const result = await pool.query(`
+        const userId = getUserId(req);
+
+        if (!userId) {
+            return res.status(401).json({
+                message: "Authentication is required."
+            });
+        }
+
+        // Only sessions where the user is Chairman.
+        const sessions = await getAccessibleSessions(userId);
+
+        const sessionIds = sessions.map(
+            session => session.session_id
+        );
+
+        const result = await pool.query(
+            `
             SELECT
                 a.session_id,
                 a.session_name,
                 COUNT(ts.submission_id)::INTEGER AS group_count
+
             FROM academic_sessions a
+
             LEFT JOIN thesis_submissions ts
                 ON ts.academic_session_id = a.session_id
                 AND ts.submission_type = 'proposal'
-            GROUP BY a.session_id, a.session_name
-            ORDER BY a.session_name DESC, a.session_id DESC
-        `);
+
+            WHERE a.session_id = ANY($1::INTEGER[])
+
+            GROUP BY
+                a.session_id,
+                a.session_name,
+                a.created_at
+
+            ORDER BY
+                a.session_name DESC,
+                a.session_id DESC
+            `,
+            [sessionIds]
+        );
 
         return res.status(200).json({
             sessions: result.rows.map(row => ({
@@ -37,7 +140,6 @@ const getSessions = async (req, res) => {
     }
 };
 
-
 // =====================================================
 // GET /api/director/proposals/teachers
 // =====================================================
@@ -45,17 +147,21 @@ const getSessions = async (req, res) => {
 const getTeachers = async (req, res) => {
     try {
         const result = await pool.query(`
-    SELECT
-        t.teacher_id,
-        u.full_name
-    FROM teachers t
-    INNER JOIN user_accounts u
-        ON u.user_id = t.user_id
-    WHERE
-        u.account_type IN ('teacher', 'director')
-        AND u.is_active = TRUE
-    ORDER BY u.full_name ASC
-`);
+            SELECT
+                t.teacher_id,
+                u.full_name
+
+            FROM teachers t
+
+            INNER JOIN user_accounts u
+                ON u.user_id = t.user_id
+
+            WHERE
+                u.account_type IN ('teacher', 'director')
+                AND u.is_active = TRUE
+
+            ORDER BY u.full_name ASC
+        `);
 
         return res.status(200).json({
             teachers: result.rows.map(row => ({
@@ -72,7 +178,6 @@ const getTeachers = async (req, res) => {
         });
     }
 };
-
 
 // =====================================================
 // HELPER: MAP PROPOSAL
@@ -152,7 +257,6 @@ const mapProposal = (row) => {
     };
 };
 
-
 // =====================================================
 // GET /api/director/proposals
 // Optional query: ?sessionId=1
@@ -160,6 +264,14 @@ const mapProposal = (row) => {
 
 const getProposals = async (req, res) => {
     try {
+        const userId = getUserId(req);
+
+        if (!userId) {
+            return res.status(401).json({
+                message: "Authentication is required."
+            });
+        }
+
         const sessionId = req.query.sessionId
             ? Number(req.query.sessionId)
             : null;
@@ -172,6 +284,33 @@ const getProposals = async (req, res) => {
                 message: "Invalid academic session."
             });
         }
+
+        // -------------------------------------
+        // GET ACCESSIBLE SESSIONS
+        // -------------------------------------
+
+        const accessibleSessions = await getAccessibleSessions(userId);
+
+        const accessibleSessionIds = accessibleSessions.map(
+            session => session.session_id
+        );
+
+        // -------------------------------------
+        // CHECK REQUESTED SESSION
+        // -------------------------------------
+
+        if (sessionId !== null) {
+            if (!accessibleSessionIds.includes(sessionId)) {
+                return res.status(403).json({
+                    message:
+                        "You are not authorized to access proposals for this academic session."
+                });
+            }
+        }
+
+        // -------------------------------------
+        // GET PROPOSALS ONLY FROM ACCESSIBLE SESSIONS
+        // -------------------------------------
 
         const result = await pool.query(
             `
@@ -221,18 +360,22 @@ const getProposals = async (req, res) => {
             LEFT JOIN user_accounts co_supervisor
                 ON co_supervisor.user_id = cst.user_id
 
-            WHERE ts.submission_type = 'proposal'
-              AND (
-                    $1::INTEGER IS NULL
-                    OR ts.academic_session_id = $1
-              )
+            WHERE
+                ts.submission_type = 'proposal'
+
+                AND ts.academic_session_id = ANY($1::INTEGER[])
+
+                AND (
+                    $2::INTEGER IS NULL
+                    OR ts.academic_session_id = $2
+                )
 
             ORDER BY
                 a.session_name DESC,
                 ts.submitted_at DESC,
                 ts.submission_id ASC
             `,
-            [sessionId]
+            [accessibleSessionIds, sessionId]
         );
 
         return res.status(200).json({
@@ -247,7 +390,6 @@ const getProposals = async (req, res) => {
         });
     }
 };
-
 
 // =====================================================
 // PATCH /api/director/proposals/:id
@@ -265,6 +407,18 @@ const updateProposal = async (req, res) => {
         coSupervisorId,
         feedback = ""
     } = req.body;
+
+    const userId = getUserId(req);
+
+    // -------------------------------------
+    // VALIDATE USER
+    // -------------------------------------
+
+    if (!userId) {
+        return res.status(401).json({
+            message: "Authentication is required."
+        });
+    }
 
     // -------------------------------------
     // VALIDATE PROPOSAL ID
@@ -362,9 +516,13 @@ const updateProposal = async (req, res) => {
             SELECT
                 submission_id,
                 academic_session_id
+
             FROM thesis_submissions
-            WHERE submission_id = $1
-              AND submission_type = 'proposal'
+
+            WHERE
+                submission_id = $1
+                AND submission_type = 'proposal'
+
             FOR UPDATE
             `,
             [submissionId]
@@ -379,24 +537,57 @@ const updateProposal = async (req, res) => {
             });
         }
 
+        const proposal = proposalResult.rows[0];
+
+        // -------------------------------------
+        // CHECK CHAIRMAN SESSION ACCESS
+        // -------------------------------------
+        //
+        // A user can approve or reject proposals
+        // only for sessions where they are Chairman.
+        //
+        // This also prevents unauthorized access
+        // through a manually supplied proposal ID.
+        // -------------------------------------
+
+        const sessionAccess = await hasSessionAccess(
+            userId,
+            proposal.academic_session_id,
+            client
+        );
+
+        if (!sessionAccess) {
+            await client.query("ROLLBACK");
+            transactionStarted = false;
+
+            return res.status(403).json({
+                message:
+                    "You are not authorized to make decisions for proposals in this academic session."
+            });
+        }
+
         // -------------------------------------
         // VALIDATE SELECTED TEACHERS
         // -------------------------------------
 
         if (decision === "Approved") {
             const teacherResult = await client.query(
-    `
-    SELECT t.teacher_id
-    FROM teachers t
-    INNER JOIN user_accounts u
-        ON u.user_id = t.user_id
-    WHERE
-        t.teacher_id = ANY($1::INTEGER[])
-        AND u.account_type IN ('teacher', 'director')
-        AND u.is_active = TRUE
-    `,
-    [[supervisor, coSupervisor]]
-);
+                `
+                SELECT
+                    t.teacher_id
+
+                FROM teachers t
+
+                INNER JOIN user_accounts u
+                    ON u.user_id = t.user_id
+
+                WHERE
+                    t.teacher_id = ANY($1::INTEGER[])
+                    AND u.account_type IN ('teacher', 'director')
+                    AND u.is_active = TRUE
+                `,
+                [[supervisor, coSupervisor]]
+            );
 
             if (teacherResult.rowCount !== 2) {
                 await client.query("ROLLBACK");
@@ -431,8 +622,9 @@ const updateProposal = async (req, res) => {
 
                 updated_at = CURRENT_TIMESTAMP
 
-            WHERE submission_id = $1
-              AND submission_type = 'proposal'
+            WHERE
+                submission_id = $1
+                AND submission_type = 'proposal'
 
             RETURNING
                 submission_id,
@@ -450,6 +642,10 @@ const updateProposal = async (req, res) => {
                 decision === "Rejected" ? cleanFeedback : null
             ]
         );
+
+        // -------------------------------------
+        // COMMIT TRANSACTION
+        // -------------------------------------
 
         await client.query("COMMIT");
         transactionStarted = false;
@@ -475,7 +671,6 @@ const updateProposal = async (req, res) => {
         client.release();
     }
 };
-
 
 // =====================================================
 // EXPORTS

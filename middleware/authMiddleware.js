@@ -41,26 +41,31 @@ function requireAdmin(req, res, next) {
     next();
 }
 
+// Only the Director can perform Director-exclusive operations.
 const requireDirector = (req, res, next) => {
-    const accountType =
-        req.user?.account_type ||
-        req.user?.accountType ||
-        req.user?.role;
+    const accountType = req.user?.account_type;
 
-    if (
-        typeof accountType !== "string" ||
-        accountType.toLowerCase() !== "director"
-    ) {
+    if (accountType !== "director") {
         return res.status(403).json({
-            message: "Access denied. Only the Director can manage submission periods."
+            message: "Access denied. Only the Director can perform this action."
         });
     }
 
     next();
 };
 
-// Allows Teachers and Directors who have a teacher profile
-// to access Teacher Portal endpoints.
+// Director or System Admin can manage committees.
+const requireCommitteeManager = (req, res, next) => {
+    if (!["director", "system_admin"].includes(req.user?.account_type)) {
+        return res.status(403).json({
+            message: "Access denied. Only the Director or System Admin can manage committees."
+        });
+    }
+
+    next();
+};
+
+// Teacher Portal: Teachers and Directors with teacher profiles.
 async function requireTeacherPortal(req, res, next) {
     const accountType = req.user?.account_type;
 
@@ -86,10 +91,10 @@ async function requireTeacherPortal(req, res, next) {
             });
         }
 
-        // Make the verified teacher ID available to controllers.
         req.teacher = result.rows[0];
 
         next();
+
     } catch (error) {
         console.error("Teacher Portal authorization error:", error);
 
@@ -100,9 +105,61 @@ async function requireTeacherPortal(req, res, next) {
     }
 }
 
+// Chairman Portal: Director or an assigned faculty Chairman.
+async function requireChairmanPortal(req, res, next) {
+    const accountType = req.user?.account_type;
+
+    // Director always has Chairman Portal access.
+    if (accountType === "director") {
+        return next();
+    }
+
+    // Only faculty teachers can access the Chairman Portal.
+    if (accountType !== "teacher") {
+        return res.status(403).json({
+            success: false,
+            message: "Chairman Portal access denied."
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `SELECT t.teacher_id
+             FROM teachers t
+             JOIN thesis_committees tc
+                 ON tc.chairman_teacher_id = t.teacher_id
+             WHERE t.user_id = $1
+               AND t.teacher_category = 'faculty'
+             LIMIT 1`,
+            [req.user.user_id]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(403).json({
+                success: false,
+                message: "Only an assigned faculty Chairman can access this portal."
+            });
+        }
+
+        req.teacher = result.rows[0];
+
+        next();
+
+    } catch (error) {
+        console.error("Chairman Portal authorization error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to verify Chairman Portal access."
+        });
+    }
+}
+
 module.exports = {
     authenticateToken,
     requireAdmin,
     requireDirector,
-    requireTeacherPortal
+    requireTeacherPortal,
+    requireCommitteeManager,
+    requireChairmanPortal
 };

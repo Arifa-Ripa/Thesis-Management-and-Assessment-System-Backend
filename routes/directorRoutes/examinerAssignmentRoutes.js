@@ -9,26 +9,26 @@ const {
 
 const {
     authenticateToken,
-    requireDirector,
+    requireChairmanPortal,
 } = require("../../middleware/authMiddleware");
 
 // ==========================================
-// DIRECTOR ONLY ROUTES
+// DIRECTOR + APPOINTED FACULTY CHAIRMAN
 // ==========================================
+
+// Both Director and appointed faculty Chairman
+// can access examiner assignment management.
+router.use(authenticateToken, requireChairmanPortal);
 
 // Load examiner assignment data
 router.get(
     "/",
-    authenticateToken,
-    requireDirector,
     getExaminerAssignmentGroups
 );
 
 // Save or update one group's examiner assignment
 router.put(
     "/:groupId/draft",
-    authenticateToken,
-    requireDirector,
     saveExaminerAssignmentDraft
 );
 
